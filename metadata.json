@@ -1,0 +1,6 @@
+{
+  "name": "ChronoSync",
+  "description": "Smart college, vacation, and custom schedule manager with auto alarms, multi-timers, AI app customizer, named section color themes, and Google cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

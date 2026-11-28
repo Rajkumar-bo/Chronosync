@@ -1,0 +1,286 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidColorName(value) {
+      return value is string && value.size() >= 1 && value.size() <= 40;
+    }
+
+    // Validation helpers (Eight Pillars: strict types, sizes, bounds)
+    function isValidScheduleItem(data) {
+      return data.keys().hasAll([
+               'title', 'notes', 'tagId', 'timeMinutes', 'durationMinutes',
+               'enabled', 'autoAlarm', 'autoTimer', 'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'title', 'notes', 'tagId', 'timeMinutes', 'durationMinutes',
+               'enabled', 'autoAlarm', 'autoTimer', 'sortOrder', 'completedDate',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.notes is string && data.notes.size() <= 1000 &&
+             data.tagId is string && data.tagId.size() >= 1 && data.tagId.size() <= 64 &&
+             data.timeMinutes is int && data.timeMinutes >= 0 && data.timeMinutes <= 1439 &&
+             data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 1440 &&
+             data.enabled is bool &&
+             data.autoAlarm is bool &&
+             data.autoTimer is bool &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000 &&
+             (!('completedDate' in data) || (data.completedDate is string && data.completedDate.size() <= 16)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCustomTag(data) {
+      return data.keys().hasAll([
+               'name', 'colorName', 'permanent', 'expiresAtMillis', 'durationHours',
+               'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'name', 'colorName', 'permanent', 'expiresAtMillis', 'durationHours',
+               'sortOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
+             isValidColorName(data.colorName) &&
+             data.permanent is bool &&
+             data.expiresAtMillis is int && data.expiresAtMillis >= 0 &&
+             data.durationHours is int && data.durationHours >= 0 && data.durationHours <= 87600 &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAlarmItem(data) {
+      return data.keys().hasAll([
+               'label', 'timeMinutes', 'enabled', 'fromSchedule', 'scheduleId',
+               'tagId', 'repeatDaily', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'label', 'timeMinutes', 'enabled', 'fromSchedule', 'scheduleId',
+               'tagId', 'repeatDaily', 'createdAt', 'updatedAt'
+             ]) &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+             data.timeMinutes is int && data.timeMinutes >= 0 && data.timeMinutes <= 1439 &&
+             data.enabled is bool &&
+             data.fromSchedule is bool &&
+             data.scheduleId is string && data.scheduleId.size() <= 128 &&
+             data.tagId is string && data.tagId.size() <= 64 &&
+             data.repeatDaily is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTimerItem(data) {
+      return data.keys().hasAll([
+               'label', 'durationSeconds', 'selectedForBatch', 'fromSchedule',
+               'scheduleId', 'groupName', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'label', 'durationSeconds', 'selectedForBatch', 'fromSchedule',
+               'scheduleId', 'groupName', 'createdAt', 'updatedAt'
+             ]) &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+             data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 86400 &&
+             data.selectedForBatch is bool &&
+             data.fromSchedule is bool &&
+             data.scheduleId is string && data.scheduleId.size() <= 128 &&
+             data.groupName is string && data.groupName.size() <= 60 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAppPreferences(data) {
+      return data.keys().hasAll([
+               'collegeColorName', 'vacationColorName', 'addItemColorName',
+               'alarmsColorName', 'timersColorName', 'aiColorName',
+               'settingsColorName', 'tagsColorName', 'autoAlarmEnabled',
+               'autoAlarmLeadMinutes', 'autoTimerEnabled', 'autoSyncEnabled',
+               'darkTheme', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'collegeColorName', 'vacationColorName', 'addItemColorName',
+               'alarmsColorName', 'timersColorName', 'aiColorName',
+               'settingsColorName', 'tagsColorName', 'autoAlarmEnabled',
+               'autoAlarmLeadMinutes', 'autoTimerEnabled', 'autoSyncEnabled',
+               'earlyAlertEnabled', 'darkTheme', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidColorName(data.collegeColorName) &&
+             isValidColorName(data.vacationColorName) &&
+             isValidColorName(data.addItemColorName) &&
+             isValidColorName(data.alarmsColorName) &&
+             isValidColorName(data.timersColorName) &&
+             isValidColorName(data.aiColorName) &&
+             isValidColorName(data.settingsColorName) &&
+             isValidColorName(data.tagsColorName) &&
+             data.autoAlarmEnabled is bool &&
+             data.autoAlarmLeadMinutes is int && data.autoAlarmLeadMinutes >= 0 && data.autoAlarmLeadMinutes <= 120 &&
+             data.autoTimerEnabled is bool &&
+             data.autoSyncEnabled is bool &&
+             (!('earlyAlertEnabled' in data) || data.earlyAlertEnabled is bool) &&
+             data.darkTheme is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAiChatSession(data) {
+      return data.keys().hasAll([
+               'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'
+             ]) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300 &&
+             data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 10000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAiChatMessage(data) {
+      return data.keys().hasAll(['role', 'text', 'appliedActions', 'createdAt']) &&
+             data.keys().hasOnly(['role', 'text', 'appliedActions', 'createdAt']) &&
+             data.role is string && (data.role == 'user' || data.role == 'model') &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 10000 &&
+             data.appliedActions is string && data.appliedActions.size() <= 1000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // User-scoped collections
+    match /users/{userId} {
+
+      // 1. Schedules
+      match /schedules/{scheduleId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(scheduleId);
+        allow create: if isOwner(userId) && isValidId(scheduleId) && isValidScheduleItem(incoming());
+        allow update: if isOwner(userId) && isValidId(scheduleId) && isValidScheduleItem(incoming()) &&
+                         incoming().createdAt == existing().createdAt && (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'notes', 'tagId', 'timeMinutes', 'durationMinutes',
+                             'enabled', 'autoAlarm', 'autoTimer', 'sortOrder', 'completedDate',
+                             'updatedAt'
+                           ])
+                         );
+        allow delete: if isOwner(userId) && isValidId(scheduleId);
+      }
+
+      // 2. Custom Tags
+      match /tags/{tagId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(tagId);
+        allow create: if isOwner(userId) && isValidId(tagId) && isValidCustomTag(incoming());
+        allow update: if isOwner(userId) && isValidId(tagId) && isValidCustomTag(incoming()) &&
+                         incoming().createdAt == existing().createdAt && (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'colorName', 'permanent', 'expiresAtMillis', 'durationHours',
+                             'sortOrder', 'updatedAt'
+                           ])
+                         );
+        allow delete: if isOwner(userId) && isValidId(tagId);
+      }
+
+      // 3. Alarms
+      match /alarms/{alarmId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(alarmId);
+        allow create: if isOwner(userId) && isValidId(alarmId) && isValidAlarmItem(incoming());
+        allow update: if isOwner(userId) && isValidId(alarmId) && isValidAlarmItem(incoming()) &&
+                         incoming().createdAt == existing().createdAt && (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'label', 'timeMinutes', 'enabled', 'fromSchedule', 'scheduleId',
+                             'tagId', 'repeatDaily', 'updatedAt'
+                           ])
+                         );
+        allow delete: if isOwner(userId) && isValidId(alarmId);
+      }
+
+      // 4. Timers
+      match /timers/{timerId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(timerId);
+        allow create: if isOwner(userId) && isValidId(timerId) && isValidTimerItem(incoming());
+        allow update: if isOwner(userId) && isValidId(timerId) && isValidTimerItem(incoming()) &&
+                         incoming().createdAt == existing().createdAt && (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'label', 'durationSeconds', 'selectedForBatch', 'fromSchedule',
+                             'scheduleId', 'groupName', 'updatedAt'
+                           ])
+                         );
+        allow delete: if isOwner(userId) && isValidId(timerId);
+      }
+
+      // 5. Settings / Section Color Preferences
+      match /settings/{settingId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(settingId);
+        allow create: if isOwner(userId) && isValidId(settingId) && isValidAppPreferences(incoming());
+        allow update: if isOwner(userId) && isValidId(settingId) && isValidAppPreferences(incoming()) &&
+                         incoming().createdAt == existing().createdAt && (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'collegeColorName', 'vacationColorName', 'addItemColorName',
+                             'alarmsColorName', 'timersColorName', 'aiColorName',
+                             'settingsColorName', 'tagsColorName', 'autoAlarmEnabled',
+                             'autoAlarmLeadMinutes', 'autoTimerEnabled', 'autoSyncEnabled',
+                             'earlyAlertEnabled', 'darkTheme', 'updatedAt'
+                           ])
+                         );
+        allow delete: if isOwner(userId) && isValidId(settingId);
+      }
+
+      // 6. AI Chat Sessions
+      match /ai_sessions/{sessionId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow create: if isOwner(userId) && isValidId(sessionId) && isValidAiChatSession(incoming());
+        allow update: if isOwner(userId) && isValidId(sessionId) && isValidAiChatSession(incoming()) &&
+                         incoming().createdAt == existing().createdAt && (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'lastMessagePreview', 'messageCount', 'updatedAt'
+                           ])
+                         );
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+
+        // 7. AI Chat Messages (Parent Gate enforced via existsAfter)
+        match /messages/{messageId} {
+          allow list: if isOwner(userId) && isValidId(sessionId);
+          allow get: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+          allow create: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId) &&
+                           isValidAiChatMessage(incoming()) &&
+                           existsAfter(/databases/$(database)/documents/users/$(userId)/ai_sessions/$(sessionId));
+          allow update: if false; // Messages are append-only immutable history
+          allow delete: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+        }
+      }
+    }
+  }
+}

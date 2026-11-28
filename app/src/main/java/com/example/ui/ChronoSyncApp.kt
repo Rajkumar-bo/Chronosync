@@ -1,0 +1,573 @@
+package com.example.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.R
+import com.example.alarm.AlarmScheduler
+import com.example.data.AiCustomizerService
+import com.example.data.BuiltInTags
+import com.example.data.ChronoRepository
+import com.example.data.UiState
+import com.example.export.ChronoExporter
+import com.example.export.ExportFormat
+import com.example.export.ExportOptions
+import com.example.export.ExportSnapshot
+import com.example.firebase.signOutFromGoogle
+import com.example.ui.theme.ChronoSyncTheme
+import com.example.ui.theme.NamedColorPalette
+import com.example.ui.theme.SectionColorScheme
+import com.example.viewmodel.ChronoViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+
+private enum class MainTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTagName: String
+) {
+    SCHEDULES("Schedules", Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_schedules"),
+    CLOCK("Alarms & Timers", Icons.Filled.Alarm, Icons.Outlined.Alarm, "nav_clock"),
+    AI("AI Studio", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
+    SETTINGS("Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
+}
+
+@Composable
+fun ChronoSyncRootApp() {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        ChronoSyncTheme(darkTheme = true) {
+            AuthScreen(
+                onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+            )
+        }
+    } else {
+        // Key composition & ViewModel by uid so switching accounts tears down listeners cleanly
+        key(user.uid) {
+            AuthenticatedChronoWorkspace(
+                currentUserId = user.uid,
+                userDisplayName = user.displayName.orEmpty(),
+                userEmail = user.email.orEmpty()
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedChronoWorkspace(
+    currentUserId: String,
+    userDisplayName: String,
+    userEmail: String
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val viewModel: ChronoViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                ChronoViewModel(
+                    repository = ChronoRepository(db),
+                    aiService = AiCustomizerService(),
+                    alarmScheduler = AlarmScheduler(app.applicationContext),
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val schedulesState by viewModel.schedulesState.collectAsStateWithLifecycle()
+    val customTagsState by viewModel.customTagsState.collectAsStateWithLifecycle()
+    val alarmsState by viewModel.alarmsState.collectAsStateWithLifecycle()
+    val timersState by viewModel.timersState.collectAsStateWithLifecycle()
+    val preferences by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val aiSessionsState by viewModel.aiSessionsState.collectAsStateWithLifecycle()
+    val activeSessionId by viewModel.activeSessionId.collectAsStateWithLifecycle()
+    val activeMessages by viewModel.activeMessagesState.collectAsStateWithLifecycle()
+    val aiLoading by viewModel.aiLoading.collectAsStateWithLifecycle()
+    val aiError by viewModel.aiError.collectAsStateWithLifecycle()
+    val tagSuggestionState by viewModel.tagSuggestionState.collectAsStateWithLifecycle()
+    val activeTimers by viewModel.activeTimers.collectAsStateWithLifecycle()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val lastSyncStatus by viewModel.lastSyncStatus.collectAsStateWithLifecycle()
+
+    var currentTab by rememberSaveable { mutableStateOf(MainTab.SCHEDULES) }
+    var selectedTagId by rememberSaveable { mutableStateOf(BuiltInTags.COLLEGE) }
+    var clockSubTab by rememberSaveable { mutableIntStateOf(0) }
+
+    // BackHandler for non-root custom state tabs
+    BackHandler(enabled = currentTab != MainTab.SCHEDULES) {
+        currentTab = MainTab.SCHEDULES
+    }
+
+    var notificationsGranted by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else true
+        )
+    }
+
+    var pendingPreviewEarlyAlert by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted ->
+            notificationsGranted = granted
+            if (granted && pendingPreviewEarlyAlert) {
+                pendingPreviewEarlyAlert = false
+                viewModel.testGentleEarlyAlert()
+            } else if (!granted && pendingPreviewEarlyAlert) {
+                pendingPreviewEarlyAlert = false
+                viewModel.showNotice("Enable notification permission to receive early alerts")
+            }
+        }
+    )
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(snackbarMessage) {
+        val msg = snackbarMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeSnackbar()
+        }
+    }
+
+    // Export snapshot & Storage Access Framework / Share launchers
+    val exportSnapshot = remember(
+        userDisplayName,
+        userEmail,
+        schedulesState,
+        customTagsState,
+        alarmsState,
+        timersState,
+        aiSessionsState
+    ) {
+        ExportSnapshot(
+            userDisplayName = userDisplayName,
+            userEmail = userEmail,
+            schedules = (schedulesState as? UiState.Success)?.data.orEmpty(),
+            customTags = (customTagsState as? UiState.Success)?.data.orEmpty(),
+            alarms = (alarmsState as? UiState.Success)?.data.orEmpty(),
+            timers = (timersState as? UiState.Success)?.data.orEmpty(),
+            aiSessions = (aiSessionsState as? UiState.Success)?.data.orEmpty()
+        )
+    }
+
+    var showExportDialog by remember { mutableStateOf(false) }
+    var exportDialogTagId by remember { mutableStateOf<String?>(null) }
+    var exportDialogTagName by remember { mutableStateOf<String?>(null) }
+    var pendingExportOptions by remember { mutableStateOf(ExportOptions()) }
+    var isExporting by remember { mutableStateOf(false) }
+
+    val createCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ExportFormat.CSV.mimeType),
+        onResult = { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                isExporting = true
+                ChronoExporter.exportToUri(
+                    context = context,
+                    uri = uri,
+                    format = ExportFormat.CSV,
+                    snapshot = exportSnapshot,
+                    options = pendingExportOptions
+                ).onSuccess { count ->
+                    viewModel.showNotice("Saved CSV export with $count record(s)")
+                    showExportDialog = false
+                }.onFailure { err ->
+                    viewModel.showNotice(err.localizedMessage ?: "Failed to export CSV file")
+                }
+                isExporting = false
+            }
+        }
+    )
+
+    val createPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ExportFormat.PDF.mimeType),
+        onResult = { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                isExporting = true
+                ChronoExporter.exportToUri(
+                    context = context,
+                    uri = uri,
+                    format = ExportFormat.PDF,
+                    snapshot = exportSnapshot,
+                    options = pendingExportOptions
+                ).onSuccess { count ->
+                    viewModel.showNotice("Saved PDF report with $count record(s)")
+                    showExportDialog = false
+                }.onFailure { err ->
+                    viewModel.showNotice(err.localizedMessage ?: "Failed to export PDF file")
+                }
+                isExporting = false
+            }
+        }
+    )
+
+    fun launchSaveExport(format: ExportFormat, options: ExportOptions) {
+        pendingExportOptions = options
+        val fileName = ChronoExporter.buildSuggestedFileName(format, options.scopeLabel)
+        when (format) {
+            ExportFormat.CSV -> createCsvLauncher.launch(fileName)
+            ExportFormat.PDF -> createPdfLauncher.launch(fileName)
+        }
+    }
+
+    fun launchShareExport(format: ExportFormat, options: ExportOptions) {
+        scope.launch {
+            isExporting = true
+            ChronoExporter.createShareFile(
+                context = context,
+                format = format,
+                snapshot = exportSnapshot,
+                options = options
+            ).onSuccess { (shareUri, count) ->
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = format.mimeType
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    putExtra(Intent.EXTRA_SUBJECT, "ChronoSync ${format.label} Export (${options.scopeLabel})")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                try {
+                    context.startActivity(Intent.createChooser(shareIntent, "Share ${format.label} Export"))
+                    viewModel.showNotice("Prepared ${format.label} export ($count record(s))")
+                    showExportDialog = false
+                } catch (e: Exception) {
+                    viewModel.showNotice("No app available to share ${format.label} files")
+                }
+            }.onFailure { err ->
+                viewModel.showNotice(err.localizedMessage ?: "Failed to generate ${format.label} share file")
+            }
+            isExporting = false
+        }
+    }
+
+    // Resolve every section's custom named color dynamically
+    val sectionColorScheme = remember(preferences) {
+        SectionColorScheme(
+            college = NamedColorPalette.resolve(preferences.collegeColorName).color,
+            vacation = NamedColorPalette.resolve(preferences.vacationColorName).color,
+            addItem = NamedColorPalette.resolve(preferences.addItemColorName).color,
+            alarms = NamedColorPalette.resolve(preferences.alarmsColorName).color,
+            timers = NamedColorPalette.resolve(preferences.timersColorName).color,
+            ai = NamedColorPalette.resolve(preferences.aiColorName).color,
+            settings = NamedColorPalette.resolve(preferences.settingsColorName).color,
+            tags = NamedColorPalette.resolve(preferences.tagsColorName).color
+        )
+    }
+
+    val currentAccent = when (currentTab) {
+        MainTab.SCHEDULES -> when (selectedTagId) {
+            BuiltInTags.COLLEGE -> sectionColorScheme.college
+            BuiltInTags.VACATION -> sectionColorScheme.vacation
+            else -> sectionColorScheme.tags
+        }
+        MainTab.CLOCK -> if (clockSubTab == 0) sectionColorScheme.alarms else sectionColorScheme.timers
+        MainTab.AI -> sectionColorScheme.ai
+        MainTab.SETTINGS -> sectionColorScheme.settings
+    }
+
+    ChronoSyncTheme(
+        darkTheme = preferences.darkTheme,
+        sectionColors = sectionColorScheme,
+        activeAccent = currentAccent
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useNavigationRail = maxWidth >= 600.dp
+
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    if (!useNavigationRail) {
+                        NavigationBar {
+                            MainTab.entries.forEach { tab ->
+                                val isSelected = currentTab == tab
+                                NavigationBarItem(
+                                    selected = isSelected,
+                                    onClick = { currentTab = tab },
+                                    modifier = Modifier.testTag(tab.testTagName),
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = currentAccent,
+                                        selectedTextColor = currentAccent,
+                                        indicatorColor = currentAccent.copy(alpha = 0.16f)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (useNavigationRail) {
+                        NavigationRail {
+                            MainTab.entries.forEach { tab ->
+                                val isSelected = currentTab == tab
+                                NavigationRailItem(
+                                    selected = isSelected,
+                                    onClick = { currentTab = tab },
+                                    modifier = Modifier.testTag(tab.testTagName),
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        when (currentTab) {
+                            MainTab.SCHEDULES -> SchedulesScreen(
+                                selectedTagId = selectedTagId,
+                                onSelectTag = { selectedTagId = it },
+                                schedulesState = schedulesState,
+                                customTagsState = customTagsState,
+                                onAddSchedule = viewModel::addScheduleItem,
+                                onBulkAddSchedules = viewModel::addScheduleItemsBulk,
+                                onUpdateSchedule = viewModel::updateScheduleItem,
+                                onToggleEnabled = viewModel::toggleScheduleEnabled,
+                                onToggleCompletedToday = viewModel::toggleScheduleCompletedToday,
+                                onMoveUp = viewModel::moveScheduleUp,
+                                onMoveDown = viewModel::moveScheduleDown,
+                                onDeleteOne = viewModel::deleteScheduleItem,
+                                onDeleteAllInTag = viewModel::deleteAllSchedulesForTag,
+                                onSetAlarmFromSchedule = viewModel::setAlarmFromSchedule,
+                                onSetTimerFromSchedule = { item ->
+                                    viewModel.setTimerFromSchedule(item)
+                                    clockSubTab = 1
+                                    currentTab = MainTab.CLOCK
+                                },
+                                onCreateCustomTag = viewModel::createCustomTag,
+                                onDeleteCustomTag = viewModel::deleteCustomTag,
+                                onOpenExport = {
+                                    exportDialogTagId = selectedTagId
+                                    exportDialogTagName = BuiltInTags.displayName(
+                                        selectedTagId,
+                                        exportSnapshot.customTags
+                                    )
+                                    showExportDialog = true
+                                },
+                                tagSuggestionState = tagSuggestionState,
+                                onRequestAiTagSuggestion = viewModel::requestAiTagSuggestion,
+                                onClearAiTagSuggestion = viewModel::clearAiTagSuggestion,
+                                onCreateSuggestedCustomTag = viewModel::createSuggestedCustomTag
+                            )
+
+                            MainTab.CLOCK -> ClockScreen(
+                                selectedSubTab = clockSubTab,
+                                onSelectSubTab = { clockSubTab = it },
+                                alarmsState = alarmsState,
+                                timersState = timersState,
+                                schedulesState = schedulesState,
+                                activeTimers = activeTimers,
+                                preferences = preferences,
+                                notificationsGranted = notificationsGranted,
+                                canScheduleExactAlarms = viewModel.canScheduleExactAlarms(),
+                                onRequestNotifications = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                                onOpenExactAlarmSettings = viewModel::openExactAlarmSettings,
+                                onAddManualAlarm = viewModel::addManualAlarm,
+                                onSetAlarmFromSchedule = viewModel::setAlarmFromSchedule,
+                                onAutoSetAlarmsFromSchedule = { viewModel.autoSetAlarmsFromSchedule() },
+                                onToggleAlarmEnabled = viewModel::toggleAlarmEnabled,
+                                onDeleteAlarm = viewModel::deleteAlarm,
+                                onDeleteAllAlarms = viewModel::deleteAllAlarms,
+                                onUpdateAutoAlarmPrefs = { enabled, lead ->
+                                    viewModel.updateAutomationSettings(
+                                        autoAlarmEnabled = enabled,
+                                        autoAlarmLeadMinutes = lead
+                                    )
+                                },
+                                onAddManualTimer = viewModel::addManualTimer,
+                                onAutoSetTimersFromSchedule = { viewModel.autoSetTimersFromSchedule() },
+                                onToggleTimerBatchSelection = viewModel::toggleTimerBatchSelection,
+                                onStartSingleTimer = viewModel::startSingleTimer,
+                                onLaunchSelectedTimersOneClick = viewModel::launchSelectedTimersOneClick,
+                                onLaunchAllTimersOneClick = viewModel::launchAllTimersOneClick,
+                                onDeleteTimer = viewModel::deleteTimer,
+                                onToggleActiveTimerPause = viewModel::toggleActiveTimerPause,
+                                onAddMinuteToActiveTimer = viewModel::addMinuteToActiveTimer,
+                                onResetActiveTimer = viewModel::resetActiveTimer,
+                                onDismissActiveTimer = viewModel::dismissActiveTimer,
+                                onUpdateAutoTimerEnabled = { enabled ->
+                                    viewModel.updateAutomationSettings(autoTimerEnabled = enabled)
+                                },
+                                onToggleEarlyAlert = { enabled ->
+                                    viewModel.updateAutomationSettings(earlyAlertEnabled = enabled)
+                                },
+                                onTestEarlyAlert = {
+                                    if (!notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        pendingPreviewEarlyAlert = true
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        viewModel.testGentleEarlyAlert()
+                                    }
+                                }
+                            )
+
+                            MainTab.AI -> AiCustomizerScreen(
+                                sessionsState = aiSessionsState,
+                                activeSessionId = activeSessionId,
+                                messages = activeMessages,
+                                isLoading = aiLoading,
+                                errorMessage = aiError,
+                                onNewChat = viewModel::startNewAiChat,
+                                onSelectSession = viewModel::selectAiSession,
+                                onDeleteSession = viewModel::deleteAiSession,
+                                onSendPrompt = viewModel::sendAiPrompt,
+                                onCopiedNotice = { msg ->
+                                    viewModel.showNotice(msg)
+                                }
+                            )
+
+                            MainTab.SETTINGS -> SettingsScreen(
+                                userDisplayName = userDisplayName,
+                                userEmail = userEmail,
+                                preferences = preferences,
+                                lastSyncStatus = lastSyncStatus,
+                                onUpdateSectionColorByName = viewModel::updateSectionColorByName,
+                                onResetAllColors = viewModel::resetAllSectionColors,
+                                onToggleAutoSync = { enabled ->
+                                    viewModel.updateAutomationSettings(autoSyncEnabled = enabled)
+                                },
+                                onToggleDarkTheme = { dark ->
+                                    viewModel.updateAutomationSettings(darkTheme = dark)
+                                },
+                                onSyncNow = viewModel::syncCloudBackupNow,
+                                onSignOut = {
+                                    signOutFromGoogle(
+                                        credentialManager = credentialManager,
+                                        scope = scope
+                                    )
+                                },
+                                exportSummaryText = "${exportSnapshot.schedules.size} events • " +
+                                    "${exportSnapshot.alarms.size + exportSnapshot.timers.size} alarms/timers • " +
+                                    "${exportSnapshot.aiSessions.size} AI logs",
+                                onQuickExportCsv = {
+                                    launchSaveExport(ExportFormat.CSV, ExportOptions())
+                                },
+                                onQuickExportPdf = {
+                                    launchSaveExport(ExportFormat.PDF, ExportOptions())
+                                },
+                                onOpenExportOptions = {
+                                    exportDialogTagId = null
+                                    exportDialogTagName = null
+                                    showExportDialog = true
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showExportDialog) {
+            ExportRecordsDialog(
+                snapshot = exportSnapshot,
+                currentTagId = exportDialogTagId,
+                currentTagName = exportDialogTagName,
+                accentColor = currentAccent,
+                isExporting = isExporting,
+                onDismiss = { showExportDialog = false },
+                onSaveToDevice = ::launchSaveExport,
+                onShareFile = ::launchShareExport
+            )
+        }
+    }
+}

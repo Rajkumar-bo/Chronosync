@@ -1,0 +1,359 @@
+{
+  "entities": {
+    "ScheduleItem": {
+      "title": "ScheduleItem",
+      "description": "A single schedule item belonging to College, Vacation, Call List, or any custom tag.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Title of the schedule item (1-120 chars)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional notes or details (0-1000 chars)."
+        },
+        "tagId": {
+          "type": "string",
+          "description": "Tag identifier such as college, vacation, call_list, or a custom tag ID."
+        },
+        "timeMinutes": {
+          "type": "integer",
+          "description": "Scheduled start time in minutes from midnight (0-1439)."
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "description": "Duration in minutes used for timers (1-1440)."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this schedule item is active."
+        },
+        "autoAlarm": {
+          "type": "boolean",
+          "description": "Whether an alarm should be automatically scheduled for this item."
+        },
+        "autoTimer": {
+          "type": "boolean",
+          "description": "Whether a timer should be automatically prepared for this item."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Manual display order index."
+        },
+        "completedDate": {
+          "type": "string",
+          "description": "Optional YYYY-MM-DD local date when this scheduled task was marked completed for the day."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "title",
+        "notes",
+        "tagId",
+        "timeMinutes",
+        "durationMinutes",
+        "enabled",
+        "autoAlarm",
+        "autoTimer",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomTag": {
+      "title": "CustomTag",
+      "description": "A custom schedule category tag that can be permanent or temporary with a time limit.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Display name of the custom tag (1-50 chars)."
+        },
+        "colorName": {
+          "type": "string",
+          "description": "Named color for this tag (1-40 chars)."
+        },
+        "permanent": {
+          "type": "boolean",
+          "description": "True if permanent, false if temporary with an expiration time limit."
+        },
+        "expiresAtMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds when a temporary tag expires (0 if permanent)."
+        },
+        "durationHours": {
+          "type": "integer",
+          "description": "Chosen time limit in hours for temporary tags (0 if permanent)."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display ordering index."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "name",
+        "colorName",
+        "permanent",
+        "expiresAtMillis",
+        "durationHours",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AlarmItem": {
+      "title": "AlarmItem",
+      "description": "An alarm either manually created or auto-generated from a schedule item.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Alarm label (1-120 chars)."
+        },
+        "timeMinutes": {
+          "type": "integer",
+          "description": "Alarm trigger time in minutes from midnight (0-1439)."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the alarm is currently armed."
+        },
+        "fromSchedule": {
+          "type": "boolean",
+          "description": "True if created or synced from a schedule item."
+        },
+        "scheduleId": {
+          "type": "string",
+          "description": "Linked schedule item document ID or empty string."
+        },
+        "tagId": {
+          "type": "string",
+          "description": "Associated tag ID or empty string."
+        },
+        "repeatDaily": {
+          "type": "boolean",
+          "description": "Whether the alarm repeats daily."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "label",
+        "timeMinutes",
+        "enabled",
+        "fromSchedule",
+        "scheduleId",
+        "tagId",
+        "repeatDaily",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TimerItem": {
+      "title": "TimerItem",
+      "description": "A reusable timer that can be launched individually or as part of a one-click multi-timer batch.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Timer label (1-120 chars)."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Total duration in seconds (1-86400)."
+        },
+        "selectedForBatch": {
+          "type": "boolean",
+          "description": "Whether this timer is selected for one-click multi-timer execution."
+        },
+        "fromSchedule": {
+          "type": "boolean",
+          "description": "True if auto-created from a schedule item."
+        },
+        "scheduleId": {
+          "type": "string",
+          "description": "Linked schedule item document ID or empty string."
+        },
+        "groupName": {
+          "type": "string",
+          "description": "Optional multi-timer preset group name (0-60 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "label",
+        "durationSeconds",
+        "selectedForBatch",
+        "fromSchedule",
+        "scheduleId",
+        "groupName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppPreferences": {
+      "title": "AppPreferences",
+      "description": "Per-section color names and automation/sync settings synced across devices.",
+      "type": "object",
+      "properties": {
+        "collegeColorName": { "type": "string" },
+        "vacationColorName": { "type": "string" },
+        "addItemColorName": { "type": "string" },
+        "alarmsColorName": { "type": "string" },
+        "timersColorName": { "type": "string" },
+        "aiColorName": { "type": "string" },
+        "settingsColorName": { "type": "string" },
+        "tagsColorName": { "type": "string" },
+        "autoAlarmEnabled": { "type": "boolean" },
+        "autoAlarmLeadMinutes": { "type": "integer" },
+        "autoTimerEnabled": { "type": "boolean" },
+        "autoSyncEnabled": { "type": "boolean" },
+        "earlyAlertEnabled": {
+          "type": "boolean",
+          "description": "Whether gentle 10-minute early alert notifications are enabled for scheduled events."
+        },
+        "darkTheme": { "type": "boolean" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "collegeColorName",
+        "vacationColorName",
+        "addItemColorName",
+        "alarmsColorName",
+        "timersColorName",
+        "aiColorName",
+        "settingsColorName",
+        "tagsColorName",
+        "autoAlarmEnabled",
+        "autoAlarmLeadMinutes",
+        "autoTimerEnabled",
+        "autoSyncEnabled",
+        "darkTheme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiChatSession": {
+      "title": "AiChatSession",
+      "description": "Metadata for an AI customizer chat session.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "lastMessagePreview": { "type": "string" },
+        "messageCount": { "type": "integer" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "title",
+        "lastMessagePreview",
+        "messageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiChatMessage": {
+      "title": "AiChatMessage",
+      "description": "A single message turn inside an AI customizer chat session.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"]
+        },
+        "text": { "type": "string" },
+        "appliedActions": { "type": "string" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["role", "text", "appliedActions", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduleItem" },
+      "description": "User-owned schedule items across College, Vacation, Call List, and custom tags."
+    },
+    "/users/{userId}/tags/{tagId}": {
+      "schema": { "$ref": "#/entities/CustomTag" },
+      "description": "User-owned custom tags with permanent or temporary time-limited rules."
+    },
+    "/users/{userId}/alarms/{alarmId}": {
+      "schema": { "$ref": "#/entities/AlarmItem" },
+      "description": "User-owned manual and schedule-synced alarms."
+    },
+    "/users/{userId}/timers/{timerId}": {
+      "schema": { "$ref": "#/entities/TimerItem" },
+      "description": "User-owned timers supporting single-click multi-timer execution."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppPreferences" },
+      "description": "User-owned per-section named color theme and automation settings."
+    },
+    "/users/{userId}/ai_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AiChatSession" },
+      "description": "User-owned AI customizer chat session history."
+    },
+    "/users/{userId}/ai_sessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AiChatMessage" },
+      "description": "Individual messages and applied app customizations within an AI session."
+    }
+  }
+}
