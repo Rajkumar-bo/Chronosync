@@ -72,15 +72,14 @@ import com.example.export.ExportOptions
 import com.example.export.ExportSnapshot
 import com.example.export.ImportedScheduleBundle
 import com.example.firebase.onGoogleSignInClicked
+import com.example.firebase.safeFirebaseAuth
 import com.example.firebase.signOutFromGoogle
 import com.example.ui.theme.ChronoSyncTheme
 import com.example.ui.theme.NamedColorPalette
 import com.example.ui.theme.SectionColorScheme
 import com.example.ui.theme.ThemePreferenceCache
 import com.example.viewmodel.ChronoViewModel
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
@@ -103,19 +102,24 @@ fun ChronoSyncRootApp() {
     var cachedDarkTheme by remember {
         mutableStateOf(ThemePreferenceCache.loadDarkTheme(context, fallback = systemDark))
     }
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val firebaseAuth = remember(context) { safeFirebaseAuth(context) }
+    var currentUser by remember { mutableStateOf(firebaseAuth?.currentUser) }
     var isGuestMode by remember { mutableStateOf(GuestModeCache.isGuestModeEnabled(context)) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-            if (auth.currentUser != null && isGuestMode) {
-                GuestModeCache.setGuestMode(context, false)
-                isGuestMode = false
+    DisposableEffect(firebaseAuth) {
+        if (firebaseAuth == null) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+                if (auth.currentUser != null && isGuestMode) {
+                    GuestModeCache.setGuestMode(context, false)
+                    isGuestMode = false
+                }
             }
+            firebaseAuth.addAuthStateListener(listener)
+            onDispose { firebaseAuth.removeAuthStateListener(listener) }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
@@ -135,7 +139,7 @@ fun ChronoSyncRootApp() {
                         ThemePreferenceCache.saveDarkTheme(context, dark)
                     },
                     onExitGuestMode = {},
-                    onCloudSignInSuccess = { currentUser = Firebase.auth.currentUser }
+                    onCloudSignInSuccess = { currentUser = safeFirebaseAuth(context)?.currentUser }
                 )
             }
         }
@@ -160,7 +164,7 @@ fun ChronoSyncRootApp() {
                     onCloudSignInSuccess = {
                         GuestModeCache.setGuestMode(context, false)
                         isGuestMode = false
-                        currentUser = Firebase.auth.currentUser
+                        currentUser = safeFirebaseAuth(context)?.currentUser
                     }
                 )
             }
@@ -177,7 +181,7 @@ fun ChronoSyncRootApp() {
                     onAuthSuccess = {
                         GuestModeCache.setGuestMode(context, false)
                         isGuestMode = false
-                        currentUser = Firebase.auth.currentUser
+                        currentUser = safeFirebaseAuth(context)?.currentUser
                     },
                     onContinueWithoutGoogle = {
                         GuestModeCache.setGuestMode(context, true)
