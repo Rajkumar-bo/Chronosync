@@ -71,9 +71,11 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Build Debug APK
+        env:
+          GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
         run: |
           gradle --version
-          gradle :app:assembleDebug --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx3g --stacktrace --console=plain
+          gradle :app:assembleDebug --no-configuration-cache --max-workers=2 -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --console=plain
 
       - name: Upload ChronoSync APK artifact
         uses: actions/upload-artifact@v4
