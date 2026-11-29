@@ -14,42 +14,66 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Accept Android SDK licenses
-        run: |
-          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          fi
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
 
-      - name: Prepare debug keystore
+      - name: Install Android SDK 36.1 & accept licenses
+        shell: bash
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+          sdkmanager --install "platforms;android-36.1" || true
+          yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Prepare .env and debug keystore
+        shell: bash
+        run: |
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then
+              cp .env.example .env
             else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+              touch .env
             fi
           fi
 
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+          fi
+
+          if [ -f debug.keystore ]; then
+            if ! keytool -list -keystore debug.keystore -storepass android > /dev/null 2>&1; then
+              echo "Decoded debug.keystore was invalid; generating a fresh debug keystore."
+              rm -f debug.keystore
+            fi
+          fi
+
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.3.1"
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle --version
+          gradle :app:assembleDebug --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx3g --stacktrace --console=plain
 
       - name: Upload ChronoSync APK artifact
         uses: actions/upload-artifact@v4
