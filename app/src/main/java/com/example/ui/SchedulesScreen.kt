@@ -33,11 +33,13 @@ import androidx.compose.material.icons.filled.BeachAccess
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Label
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
@@ -135,9 +137,12 @@ fun SchedulesScreen(
     tagSuggestionState: TagSuggestionUiState,
     onRequestAiTagSuggestion: (title: String, notes: String) -> Unit,
     onClearAiTagSuggestion: () -> Unit,
-    onCreateSuggestedCustomTag: (name: String, colorName: String, onCreated: (String) -> Unit) -> Unit
+    onCreateSuggestedCustomTag: (name: String, colorName: String, onCreated: (String) -> Unit) -> Unit,
+    darkTheme: Boolean,
+    onToggleTheme: (Boolean) -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
+    val haptics = rememberChronoHaptics()
     val customTags = (customTagsState as? UiState.Success)?.data.orEmpty()
     val allSchedules = (schedulesState as? UiState.Success)?.data.orEmpty()
 
@@ -213,29 +218,57 @@ fun SchedulesScreen(
                         )
                     }
 
-                    // Custom Button (Multiple tags + Bulk add schedule items)
-                    Surface(
-                        onClick = { showCustomHubDialog = true },
-                        shape = RoundedCornerShape(14.dp),
-                        color = onActiveColor.copy(alpha = 0.18f),
-                        modifier = Modifier.testTag("custom_hub_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // Quick Light / Dark Material 3 Theme Switcher
+                        Surface(
+                            onClick = {
+                                haptics.toggle(!darkTheme)
+                                onToggleTheme(!darkTheme)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = onActiveColor.copy(alpha = 0.18f),
+                            modifier = Modifier.testTag("schedules_theme_toggle_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Tune,
-                                contentDescription = "Custom tags and multi-add",
-                                tint = onActiveColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Custom +",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = onActiveColor
-                            )
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                    contentDescription = if (darkTheme) "Switch to light theme" else "Switch to dark theme",
+                                    tint = onActiveColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        // Custom Button (Multiple tags + Bulk add schedule items)
+                        Surface(
+                            onClick = { showCustomHubDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = onActiveColor.copy(alpha = 0.18f),
+                            modifier = Modifier.testTag("custom_hub_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Tune,
+                                    contentDescription = "Custom tags and multi-add",
+                                    tint = onActiveColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Custom +",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = onActiveColor
+                                )
+                            }
                         }
                     }
                 }
@@ -360,7 +393,10 @@ fun SchedulesScreen(
                 selected = selectedTagId == BuiltInTags.COLLEGE,
                 accentColor = sectionColors.college,
                 testTagName = "tag_chip_college",
-                onClick = { onSelectTag(BuiltInTags.COLLEGE) }
+                onClick = {
+                    haptics.tick()
+                    onSelectTag(BuiltInTags.COLLEGE)
+                }
             )
             SectionTagChip(
                 label = "Vacation",
@@ -368,7 +404,10 @@ fun SchedulesScreen(
                 selected = selectedTagId == BuiltInTags.VACATION,
                 accentColor = sectionColors.vacation,
                 testTagName = "tag_chip_vacation",
-                onClick = { onSelectTag(BuiltInTags.VACATION) }
+                onClick = {
+                    haptics.tick()
+                    onSelectTag(BuiltInTags.VACATION)
+                }
             )
             SectionTagChip(
                 label = "Call List",
@@ -376,7 +415,10 @@ fun SchedulesScreen(
                 selected = selectedTagId == BuiltInTags.CALL_LIST,
                 accentColor = sectionColors.tags,
                 testTagName = "tag_chip_call_list",
-                onClick = { onSelectTag(BuiltInTags.CALL_LIST) }
+                onClick = {
+                    haptics.tick()
+                    onSelectTag(BuiltInTags.CALL_LIST)
+                }
             )
             customTags.forEach { tag ->
                 val tagColor = NamedColorPalette.resolve(tag.colorName, sectionColors.tags).color
@@ -387,7 +429,10 @@ fun SchedulesScreen(
                     selected = selectedTagId == tag.id,
                     accentColor = tagColor,
                     testTagName = "tag_chip_${tag.id}",
-                    onClick = { onSelectTag(tag.id) }
+                    onClick = {
+                        haptics.tick()
+                        onSelectTag(tag.id)
+                    }
                 )
             }
             FilterChip(
@@ -414,6 +459,7 @@ fun SchedulesScreen(
                 )
                 TextButton(
                     onClick = {
+                        haptics.heavyAction()
                         onDeleteCustomTag(activeTagObj)
                         onSelectTag(BuiltInTags.COLLEGE)
                     }
@@ -576,14 +622,35 @@ fun SchedulesScreen(
                                 accentColor = activeSectionColor,
                                 canMoveUp = !isSearching && index > 0,
                                 canMoveDown = !isSearching && index < displayedItems.lastIndex,
-                                onToggleEnabled = { onToggleEnabled(item) },
-                                onToggleCompletedToday = { onToggleCompletedToday(item) },
-                                onMoveUp = { onMoveUp(item, filteredItems) },
-                                onMoveDown = { onMoveDown(item, filteredItems) },
+                                onToggleEnabled = {
+                                    haptics.toggle(!item.enabled)
+                                    onToggleEnabled(item)
+                                },
+                                onToggleCompletedToday = {
+                                    haptics.toggle(!item.isCompletedToday())
+                                    onToggleCompletedToday(item)
+                                },
+                                onMoveUp = {
+                                    haptics.tick()
+                                    onMoveUp(item, filteredItems)
+                                },
+                                onMoveDown = {
+                                    haptics.tick()
+                                    onMoveDown(item, filteredItems)
+                                },
                                 onEdit = { editingItem = item },
-                                onDelete = { onDeleteOne(item) },
-                                onSetAlarm = { onSetAlarmFromSchedule(item) },
-                                onSetTimer = { onSetTimerFromSchedule(item) }
+                                onDelete = {
+                                    haptics.heavyAction()
+                                    onDeleteOne(item)
+                                },
+                                onSetAlarm = {
+                                    haptics.confirm()
+                                    onSetAlarmFromSchedule(item)
+                                },
+                                onSetTimer = {
+                                    haptics.confirm()
+                                    onSetTimerFromSchedule(item)
+                                }
                             )
                         }
                     }
@@ -656,6 +723,7 @@ fun SchedulesScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        haptics.heavyAction()
                         showDeleteAllConfirm = false
                         onDeleteAllInTag(selectedTagId, activeTagName)
                     },
@@ -690,6 +758,7 @@ fun SchedulesScreen(
                 editingItem = null
             },
             onSave = { title, notes, tagId, timeMinutes, durationMinutes, enabled, autoAlarm, autoTimer ->
+                haptics.confirm()
                 onClearAiTagSuggestion()
                 if (currentEdit == null) {
                     onAddSchedule(
@@ -731,6 +800,7 @@ fun SchedulesScreen(
             accentColor = sectionColors.addItem,
             onDismiss = { showBulkAddSheet = false },
             onSaveAll = { drafts ->
+                haptics.confirm()
                 onBulkAddSchedules(drafts)
                 showBulkAddSheet = false
             }
@@ -743,6 +813,7 @@ fun SchedulesScreen(
             accentColor = sectionColors.tags,
             onDismiss = { showCreateTagSheet = false },
             onCreate = { name, colorName, permanent, durationHours ->
+                haptics.confirm()
                 onCreateCustomTag(name, colorName, permanent, durationHours)
                 showCreateTagSheet = false
             }
@@ -1077,6 +1148,7 @@ private fun ScheduleEditorBottomSheet(
         autoTimer: Boolean
     ) -> Unit
 ) {
+    val haptics = rememberChronoHaptics()
     var title by remember { mutableStateOf(initialItem?.title ?: "") }
     var notes by remember { mutableStateOf(initialItem?.notes ?: "") }
     var tagId by remember { mutableStateOf(initialItem?.tagId ?: defaultTagId) }
@@ -1186,6 +1258,7 @@ private fun ScheduleEditorBottomSheet(
                 Text("Assign Tag / Section", style = MaterialTheme.typography.labelLarge)
                 FilledTonalButton(
                     onClick = {
+                        haptics.tick()
                         lastAutoAnalyzedKey = "${title.trim()}|${notes.trim()}"
                         onRequestAiTagSuggestion(title.trim(), notes.trim())
                     },
@@ -1324,6 +1397,7 @@ private fun ScheduleEditorBottomSheet(
                             Spacer(Modifier.width(8.dp))
                             Button(
                                 onClick = {
+                                    haptics.confirm()
                                     if (resolvedTargetTagId != null) {
                                         tagId = resolvedTargetTagId
                                     } else {
@@ -1368,14 +1442,20 @@ private fun ScheduleEditorBottomSheet(
                 ).forEach { (id, label) ->
                     FilterChip(
                         selected = tagId == id,
-                        onClick = { tagId = id },
+                        onClick = {
+                            haptics.tick()
+                            tagId = id
+                        },
                         label = { Text(label) }
                     )
                 }
                 customTags.forEach { tag ->
                     FilterChip(
                         selected = tagId == tag.id,
-                        onClick = { tagId = tag.id },
+                        onClick = {
+                            haptics.tick()
+                            tagId = tag.id
+                        },
                         label = { Text(tag.name) }
                     )
                 }
@@ -1387,7 +1467,13 @@ private fun ScheduleEditorBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Enabled", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = enabled, onCheckedChange = { enabled = it })
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = {
+                        haptics.toggle(it)
+                        enabled = it
+                    }
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1395,7 +1481,13 @@ private fun ScheduleEditorBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Include in Auto-Alarm", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = autoAlarm, onCheckedChange = { autoAlarm = it })
+                Switch(
+                    checked = autoAlarm,
+                    onCheckedChange = {
+                        haptics.toggle(it)
+                        autoAlarm = it
+                    }
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1403,7 +1495,13 @@ private fun ScheduleEditorBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Include in Auto-Timer", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = autoTimer, onCheckedChange = { autoTimer = it })
+                Switch(
+                    checked = autoTimer,
+                    onCheckedChange = {
+                        haptics.toggle(it)
+                        autoTimer = it
+                    }
+                )
             }
 
             Button(

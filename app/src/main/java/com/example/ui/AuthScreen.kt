@@ -24,13 +24,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlarmOn
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,9 +64,13 @@ import com.example.firebase.onGoogleSignInClicked
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    darkTheme: Boolean,
+    onToggleTheme: (Boolean) -> Unit,
+    onAuthSuccess: () -> Unit,
+    onContinueWithoutGoogle: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptics = rememberChronoHaptics()
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -85,15 +93,16 @@ fun AuthScreen(
         )
     }
 
+    val colorScheme = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF070D1D),
-                        Color(0xFF0F172A),
-                        Color(0xFF0B1326)
+                        colorScheme.background,
+                        colorScheme.surfaceContainerLow,
+                        colorScheme.background
                     )
                 )
             )
@@ -105,11 +114,46 @@ fun AuthScreen(
                 .fillMaxSize()
                 .widthIn(max = 560.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Surface(
+                    onClick = {
+                        haptics.toggle(!darkTheme)
+                        onToggleTheme(!darkTheme)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .border(1.dp, colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .testTag("auth_theme_toggle_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                            contentDescription = if (darkTheme) "Switch to light mode" else "Switch to dark mode",
+                            tint = colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (darkTheme) "Light Mode" else "Dark Mode",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Hero Card with generated art
             Box(
@@ -209,9 +253,11 @@ fun AuthScreen(
 
             // Sign-In CTA Area
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
                 shape = RoundedCornerShape(24.dp),
-                color = Color(0xFF131D36),
+                color = colorScheme.surface,
                 tonalElevation = 4.dp
             ) {
                 Column(
@@ -222,7 +268,7 @@ fun AuthScreen(
                         Text(
                             text = errorMessage!!,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFF87171),
+                            color = colorScheme.error,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(bottom = 12.dp)
                         )
@@ -230,6 +276,7 @@ fun AuthScreen(
 
                     Button(
                         onClick = {
+                            haptics.confirm()
                             errorMessage = null
                             isLoading = true
                             onGoogleSignInClicked(
@@ -256,14 +303,14 @@ fun AuthScreen(
                             .testTag("google_sign_in_button"),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF38BDF8),
-                            contentColor = Color(0xFF071329)
+                            containerColor = colorScheme.primary,
+                            contentColor = colorScheme.onPrimary
                         )
                     ) {
                         if (isLoading || isAutoChecking) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
-                                color = Color(0xFF071329),
+                                color = colorScheme.onPrimary,
                                 strokeWidth = 2.5.dp
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -288,10 +335,37 @@ fun AuthScreen(
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            haptics.confirm()
+                            onContinueWithoutGoogle()
+                        },
+                        enabled = !isLoading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("continue_without_google_button"),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PhoneAndroid,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Continue Without Google (Local Mode)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Your schedules, alarms, timers, colors & AI history stay privately synced to your Google account.",
+                        text = "Sign in with Google for cloud backup across devices, or use Local Mode without Gmail to save everything privately on this device.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF94A3B8),
+                        color = colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -311,8 +385,8 @@ private fun FeatureRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF111A30))
-            .border(1.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -335,13 +409,13 @@ private fun FeatureRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF94A3B8)
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

@@ -88,13 +88,16 @@ fun AiCustomizerScreen(
     messages: List<AiChatMessage>,
     isLoading: Boolean,
     errorMessage: String?,
+    canRetry: Boolean = false,
     onNewChat: () -> Unit,
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
     onSendPrompt: (String) -> Unit,
+    onRetryLastPrompt: () -> Unit = {},
     onCopiedNotice: (String) -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
+    val haptics = rememberChronoHaptics()
     val aiAccent = sectionColors.ai
     val onAiAccent = NamedColorPalette.onColorFor(aiAccent)
     val clipboardManager = LocalClipboardManager.current
@@ -184,7 +187,10 @@ fun AiCustomizerScreen(
                     }
 
                     Surface(
-                        onClick = onNewChat,
+                        onClick = {
+                            haptics.tick()
+                            onNewChat()
+                        },
                         shape = RoundedCornerShape(12.dp),
                         color = Color.White,
                         modifier = Modifier.testTag("new_chat_button")
@@ -220,6 +226,7 @@ fun AiCustomizerScreen(
                 suggestions.forEach { idea ->
                     Surface(
                         onClick = {
+                            haptics.confirm()
                             promptInput = idea
                             onSendPrompt(idea)
                             promptInput = ""
@@ -333,6 +340,7 @@ fun AiCustomizerScreen(
                                 val actionTint = if (isUser) onAiAccent.copy(alpha = 0.85f) else aiAccent
                                 Surface(
                                     onClick = {
+                                        haptics.confirm()
                                         clipboardManager.setText(AnnotatedString(msg.text))
                                         onCopiedNotice("Copied full text")
                                     },
@@ -389,12 +397,31 @@ fun AiCustomizerScreen(
                         color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = errorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (canRetry && !isLoading) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.confirm()
+                                        onRetryLastPrompt()
+                                    },
+                                    modifier = Modifier.testTag("retry_ai_prompt_button")
+                                ) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -427,6 +454,7 @@ fun AiCustomizerScreen(
                     onClick = {
                         val toSend = promptInput.trim()
                         if (toSend.isNotEmpty()) {
+                            haptics.confirm()
                             promptInput = ""
                             onSendPrompt(toSend)
                         }
@@ -520,7 +548,12 @@ fun AiCustomizerScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    IconButton(onClick = { onDeleteSession(session.id) }) {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.heavyAction()
+                                            onDeleteSession(session.id)
+                                        }
+                                    ) {
                                         Icon(
                                             Icons.Filled.Delete,
                                             contentDescription = "Delete chat session",
@@ -544,6 +577,7 @@ fun AiCustomizerScreen(
             accentColor = aiAccent,
             onDismiss = { copyTargetText = null },
             onCopy = { copied, label ->
+                haptics.confirm()
                 clipboardManager.setText(AnnotatedString(copied))
                 onCopiedNotice("Copied $label")
                 copyTargetText = null
@@ -560,6 +594,7 @@ private fun SmartCopySheet(
     onDismiss: () -> Unit,
     onCopy: (text: String, label: String) -> Unit
 ) {
+    val haptics = rememberChronoHaptics()
     var mode by remember { mutableIntStateOf(0) } // 0 = Whole, 1 = Keywords, 2 = Characters / Alphabets
     val words = remember(sourceText) {
         sourceText.split(Regex("\\s+")).filter { it.isNotBlank() }.take(80)
@@ -587,9 +622,9 @@ private fun SmartCopySheet(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("Whole Text") })
-                FilterChip(selected = mode == 1, onClick = { mode = 1 }, label = { Text("Keywords") })
-                FilterChip(selected = mode == 2, onClick = { mode = 2 }, label = { Text("Alphabets / Slice") })
+                FilterChip(selected = mode == 0, onClick = { haptics.tick(); mode = 0 }, label = { Text("Whole Text") })
+                FilterChip(selected = mode == 1, onClick = { haptics.tick(); mode = 1 }, label = { Text("Keywords") })
+                FilterChip(selected = mode == 2, onClick = { haptics.tick(); mode = 2 }, label = { Text("Alphabets / Slice") })
             }
 
             when (mode) {
@@ -632,6 +667,7 @@ private fun SmartCopySheet(
                             FilterChip(
                                 selected = picked,
                                 onClick = {
+                                    haptics.toggle(!picked)
                                     if (picked) selectedWordIndices.remove(idx)
                                     else selectedWordIndices.add(idx)
                                 },

@@ -20,6 +20,8 @@ import com.example.data.formatTime12h
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
@@ -31,6 +33,7 @@ import java.util.Date
 import java.util.Locale
 
 enum class ExportFormat(val mimeType: String, val extension: String, val label: String) {
+    JSON("application/json", "json", "JSON"),
     CSV("text/csv", "csv", "CSV"),
     PDF("application/pdf", "pdf", "PDF")
 }
@@ -117,6 +120,7 @@ object ChronoExporter {
                 ?: error("Could not open selected destination file.")
             stream.use { out ->
                 when (format) {
+                    ExportFormat.JSON -> writeJson(out, snapshot, options)
                     ExportFormat.CSV -> writeCsv(out, snapshot, options)
                     ExportFormat.PDF -> writePdf(out, snapshot, options)
                 }
@@ -142,6 +146,7 @@ object ChronoExporter {
             val targetFile = File(exportDir, fileName)
             val recordCount = FileOutputStream(targetFile).use { out ->
                 when (format) {
+                    ExportFormat.JSON -> writeJson(out, snapshot, options)
                     ExportFormat.CSV -> writeCsv(out, snapshot, options)
                     ExportFormat.PDF -> writePdf(out, snapshot, options)
                 }
@@ -150,6 +155,134 @@ object ChronoExporter {
             val shareUri = FileProvider.getUriForFile(context, authority, targetFile)
             shareUri to recordCount
         }
+    }
+
+    fun writeJson(
+        outputStream: OutputStream,
+        snapshot: ExportSnapshot,
+        options: ExportOptions
+    ): Int {
+        val schedules = snapshot.filteredSchedules(options)
+        val alarms = snapshot.filteredAlarms(options)
+        val timers = snapshot.filteredTimers(options)
+        val aiSessions = snapshot.filteredAiSessions(options)
+
+        val referencedTagIds = schedules.map { it.tagId }.toSet()
+        val tagsToExport = if (options.scopeTagId.isNullOrBlank()) {
+            snapshot.customTags
+        } else {
+            snapshot.customTags.filter { it.id == options.scopeTagId || it.id in referencedTagIds }
+        }
+
+        val root = JSONObject().apply {
+            put("app", "ChronoSync")
+            put("schemaVersion", 1)
+            put("exportedAtMillis", System.currentTimeMillis())
+            put("exportedAt", SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
+            put("scope", options.scopeLabel)
+
+            put(
+                "customTags",
+                JSONArray().apply {
+                    tagsToExport.forEach { tag ->
+                        put(
+                            JSONObject().apply {
+                                put("id", tag.id)
+                                put("name", tag.name)
+                                put("colorName", tag.colorName)
+                                put("permanent", tag.permanent)
+                                put("durationHours", tag.durationHours)
+                                put("sortOrder", tag.sortOrder)
+                            }
+                        )
+                    }
+                }
+            )
+
+            put(
+                "schedules",
+                JSONArray().apply {
+                    schedules.forEach { item ->
+                        put(
+                            JSONObject().apply {
+                                put("title", item.title)
+                                put("notes", item.notes)
+                                put("tagId", item.tagId)
+                                put("tagName", BuiltInTags.displayName(item.tagId, snapshot.customTags))
+                                put("timeMinutes", item.timeMinutes)
+                                put("timeFormatted", formatTime12h(item.timeMinutes))
+                                put("durationMinutes", item.durationMinutes)
+                                put("enabled", item.enabled)
+                                put("autoAlarm", item.autoAlarm)
+                                put("autoTimer", item.autoTimer)
+                                put("sortOrder", item.sortOrder)
+                                put("completedDate", item.completedDate)
+                            }
+                        )
+                    }
+                }
+            )
+
+            if (options.includeAlarmsAndTimers) {
+                put(
+                    "alarms",
+                    JSONArray().apply {
+                        alarms.forEach { alarm ->
+                            put(
+                                JSONObject().apply {
+                                    put("label", alarm.label)
+                                    put("timeMinutes", alarm.timeMinutes)
+                                    put("timeFormatted", formatTime12h(alarm.timeMinutes))
+                                    put("enabled", alarm.enabled)
+                                    put("fromSchedule", alarm.fromSchedule)
+                                    put("tagId", alarm.tagId)
+                                    put("repeatDaily", alarm.repeatDaily)
+                                }
+                            )
+                        }
+                    }
+                )
+                put(
+                    "timers",
+                    JSONArray().apply {
+                        timers.forEach { timer ->
+                            put(
+                                JSONObject().apply {
+                                    put("label", timer.label)
+                                    put("durationSeconds", timer.durationSeconds)
+                                    put("selectedForBatch", timer.selectedForBatch)
+                                    put("fromSchedule", timer.fromSchedule)
+                                    put("groupName", timer.groupName)
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+
+            if (options.includeAiHistory) {
+                put(
+                    "aiSessions",
+                    JSONArray().apply {
+                        aiSessions.forEach { session ->
+                            put(
+                                JSONObject().apply {
+                                    put("title", session.title)
+                                    put("lastMessagePreview", session.lastMessagePreview)
+                                    put("messageCount", session.messageCount)
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+        }
+
+        val writer = BufferedWriter(OutputStreamWriter(outputStream, StandardCharsets.UTF_8))
+        writer.write(root.toString(2))
+        writer.newLine()
+        writer.flush()
+        return schedules.size + alarms.size + timers.size + aiSessions.size
     }
 
     fun writeCsv(

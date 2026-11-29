@@ -3,15 +3,20 @@ package com.example.ui
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
@@ -20,7 +25,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.export.ExportFormat
 import com.example.export.ExportOptions
 import com.example.export.ExportSnapshot
+import com.example.export.ImportedScheduleBundle
 import com.example.ui.theme.NamedColorPalette
 
 @Composable
@@ -52,8 +60,10 @@ fun ExportRecordsDialog(
     isExporting: Boolean,
     onDismiss: () -> Unit,
     onSaveToDevice: (ExportFormat, ExportOptions) -> Unit,
-    onShareFile: (ExportFormat, ExportOptions) -> Unit
+    onShareFile: (ExportFormat, ExportOptions) -> Unit,
+    onImportFromFile: () -> Unit
 ) {
+    val haptics = rememberChronoHaptics()
     val hasSpecificTag = !currentTagId.isNullOrBlank() && !currentTagName.isNullOrBlank()
     var exportCurrentTagOnly by remember(currentTagId) { mutableStateOf(false) }
     var includeSchedules by remember { mutableStateOf(true) }
@@ -95,14 +105,17 @@ fun ExportRecordsDialog(
         },
         title = {
             Text(
-                text = "Export Records (CSV / PDF)",
+                text = "Export & Import Schedule",
                 style = MaterialTheme.typography.titleLarge
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    text = "Save or share a spreadsheet (CSV) or formatted report (PDF) for external record keeping.",
+                    text = "Save portable JSON or CSV backups locally (or PDF reports) and import JSON/CSV files anytime without cloud reliance.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -114,13 +127,19 @@ fun ExportRecordsDialog(
                     ) {
                         FilterChip(
                             selected = !exportCurrentTagOnly,
-                            onClick = { exportCurrentTagOnly = false },
+                            onClick = {
+                                haptics.tick()
+                                exportCurrentTagOnly = false
+                            },
                             label = { Text("All Schedules") },
                             modifier = Modifier.testTag("export_scope_all")
                         )
                         FilterChip(
                             selected = exportCurrentTagOnly,
-                            onClick = { exportCurrentTagOnly = true },
+                            onClick = {
+                                haptics.tick()
+                                exportCurrentTagOnly = true
+                            },
                             label = { Text("$currentTagName Only") },
                             modifier = Modifier.testTag("export_scope_tag")
                         )
@@ -140,21 +159,30 @@ fun ExportRecordsDialog(
                             countText = "$scheduleCount items",
                             checked = includeSchedules,
                             accentColor = accentColor,
-                            onCheckedChange = { includeSchedules = it }
+                            onCheckedChange = {
+                                haptics.toggle(it)
+                                includeSchedules = it
+                            }
                         )
                         ExportIncludeRow(
                             label = "Alarms & Multi-Timers History",
                             countText = "$alarmTimerCount records",
                             checked = includeAlarmsAndTimers,
                             accentColor = accentColor,
-                            onCheckedChange = { includeAlarmsAndTimers = it }
+                            onCheckedChange = {
+                                haptics.toggle(it)
+                                includeAlarmsAndTimers = it
+                            }
                         )
                         ExportIncludeRow(
                             label = "AI Customization History",
                             countText = "$aiCount sessions",
                             checked = includeAiHistory,
                             accentColor = accentColor,
-                            onCheckedChange = { includeAiHistory = it }
+                            onCheckedChange = {
+                                haptics.toggle(it)
+                                includeAiHistory = it
+                            }
                         )
                     }
                 }
@@ -166,14 +194,40 @@ fun ExportRecordsDialog(
                     fontWeight = FontWeight.SemiBold
                 )
 
-                // Save directly to device storage (Downloads / Drive) via Storage Access Framework
+                // Save locally via zero-permission Storage Access Framework
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Button(
-                        onClick = { onSaveToDevice(ExportFormat.CSV, options) },
+                        onClick = {
+                            haptics.confirm()
+                            onSaveToDevice(ExportFormat.JSON, options)
+                        },
                         enabled = canExport,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_save_json_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Code,
+                            contentDescription = null,
+                            tint = onAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("JSON", color = onAccent, style = MaterialTheme.typography.labelLarge)
+                    }
+
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            onSaveToDevice(ExportFormat.CSV, options)
+                        },
+                        enabled = canExport,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                         modifier = Modifier
                             .weight(1f)
@@ -183,15 +237,19 @@ fun ExportRecordsDialog(
                             imageVector = Icons.Filled.TableChart,
                             contentDescription = null,
                             tint = onAccent,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(Modifier.width(5.dp))
-                        Text("Save CSV", color = onAccent)
+                        Spacer(Modifier.width(4.dp))
+                        Text("CSV", color = onAccent, style = MaterialTheme.typography.labelLarge)
                     }
 
                     Button(
-                        onClick = { onSaveToDevice(ExportFormat.PDF, options) },
+                        onClick = {
+                            haptics.confirm()
+                            onSaveToDevice(ExportFormat.PDF, options)
+                        },
                         enabled = canExport,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                         modifier = Modifier
                             .weight(1f)
@@ -201,55 +259,203 @@ fun ExportRecordsDialog(
                             imageVector = Icons.Filled.PictureAsPdf,
                             contentDescription = null,
                             tint = onAccent,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(Modifier.width(5.dp))
-                        Text("Save PDF", color = onAccent)
+                        Spacer(Modifier.width(4.dp))
+                        Text("PDF", color = onAccent, style = MaterialTheme.typography.labelLarge)
                     }
                 }
 
                 // One-tap Share sheet via FileProvider
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { onShareFile(ExportFormat.CSV, options) },
+                        onClick = {
+                            haptics.tick()
+                            onShareFile(ExportFormat.JSON, options)
+                        },
                         enabled = canExport,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_share_json_button")
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("JSON", style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tick()
+                            onShareFile(ExportFormat.CSV, options)
+                        },
+                        enabled = canExport,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("export_share_csv_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Share,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Share CSV")
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("CSV", style = MaterialTheme.typography.labelMedium)
                     }
 
                     OutlinedButton(
-                        onClick = { onShareFile(ExportFormat.PDF, options) },
+                        onClick = {
+                            haptics.tick()
+                            onShareFile(ExportFormat.PDF, options)
+                        },
                         enabled = canExport,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("export_share_pdf_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Share,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Share PDF")
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("PDF", style = MaterialTheme.typography.labelMedium)
                     }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                // Portable Local Import (JSON / CSV)
+                FilledTonalButton(
+                    onClick = {
+                        haptics.tick()
+                        onImportFromFile()
+                    },
+                    enabled = !isExporting,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dialog_import_schedule_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FileUpload,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import Schedule from JSON / CSV")
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+fun ImportScheduleConfirmDialog(
+    bundle: ImportedScheduleBundle,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onConfirmImport: (replaceExistingSchedules: Boolean) -> Unit
+) {
+    val haptics = rememberChronoHaptics()
+    val onAccent = NamedColorPalette.onColorFor(accentColor)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.FileUpload,
+                contentDescription = null,
+                tint = accentColor
+            )
+        },
+        title = {
+            Text(
+                text = "Import ${bundle.formatLabel} Backup",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Found portable records in your ${bundle.formatLabel} file:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, accentColor.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "• ${bundle.schedules.size} scheduled event(s)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (bundle.customTags.isNotEmpty()) {
+                            Text(
+                                text = "• ${bundle.customTags.size} custom tag(s)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (bundle.alarms.isNotEmpty()) {
+                            Text(
+                                text = "• ${bundle.alarms.size} alarm(s)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (bundle.timers.isNotEmpty()) {
+                            Text(
+                                text = "• ${bundle.timers.size} timer(s)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Choose Merge to keep your current schedule items (skipping duplicates), or Replace to swap all current schedules with this file.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onConfirmImport(false)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("confirm_import_merge_button")
+                ) {
+                    Text("Merge & Import (Keep Existing)", color = onAccent)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        haptics.heavyAction()
+                        onConfirmImport(true)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("confirm_import_replace_button")
+                ) {
+                    Text("Replace Current Schedules", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
             }
         }
     )

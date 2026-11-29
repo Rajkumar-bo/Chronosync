@@ -23,7 +23,7 @@ import kotlinx.coroutines.tasks.await
 class ChronoRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
-) {
+) : ChronoDataSource {
     // Resolves the provisioned named Firestore database ID from firebase_applet_config.xml
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -40,7 +40,7 @@ class ChronoRepository(
 
     // --- REALTIME OBSERVATION FLOWS ---
 
-    fun observeSchedules(userId: String): Flow<List<ScheduleItem>> = flow {
+    override fun observeSchedules(userId: String): Flow<List<ScheduleItem>> = flow {
         val path = "users/$userId/schedules"
         emitAll(
             userRoot(userId).collection("schedules")
@@ -58,7 +58,7 @@ class ChronoRepository(
         )
     }
 
-    fun observeCustomTags(userId: String): Flow<List<CustomTag>> = flow {
+    override fun observeCustomTags(userId: String): Flow<List<CustomTag>> = flow {
         val path = "users/$userId/tags"
         emitAll(
             userRoot(userId).collection("tags")
@@ -76,7 +76,7 @@ class ChronoRepository(
         )
     }
 
-    fun observeAlarms(userId: String): Flow<List<AlarmItem>> = flow {
+    override fun observeAlarms(userId: String): Flow<List<AlarmItem>> = flow {
         val path = "users/$userId/alarms"
         emitAll(
             userRoot(userId).collection("alarms")
@@ -94,7 +94,7 @@ class ChronoRepository(
         )
     }
 
-    fun observeTimers(userId: String): Flow<List<TimerItem>> = flow {
+    override fun observeTimers(userId: String): Flow<List<TimerItem>> = flow {
         val path = "users/$userId/timers"
         emitAll(
             userRoot(userId).collection("timers")
@@ -112,7 +112,7 @@ class ChronoRepository(
         )
     }
 
-    fun observePreferences(userId: String): Flow<AppPreferences> = flow {
+    override fun observePreferences(userId: String): Flow<AppPreferences> = flow {
         val path = "users/$userId/settings/preferences"
         emitAll(
             userRoot(userId).collection("settings").document("preferences")
@@ -134,7 +134,7 @@ class ChronoRepository(
         )
     }
 
-    fun observeAiSessions(userId: String): Flow<List<AiChatSession>> = flow {
+    override fun observeAiSessions(userId: String): Flow<List<AiChatSession>> = flow {
         val path = "users/$userId/ai_sessions"
         emitAll(
             userRoot(userId).collection("ai_sessions")
@@ -152,7 +152,7 @@ class ChronoRepository(
         )
     }
 
-    fun observeAiMessages(userId: String, sessionId: String): Flow<List<AiChatMessage>> = flow {
+    override fun observeAiMessages(userId: String, sessionId: String): Flow<List<AiChatMessage>> = flow {
         val path = "users/$userId/ai_sessions/$sessionId/messages"
         emitAll(
             userRoot(userId).collection("ai_sessions").document(sessionId).collection("messages")
@@ -188,7 +188,7 @@ class ChronoRepository(
 
     // --- SCHEDULE MUTATIONS ---
 
-    suspend fun addScheduleItem(draft: ScheduleDraft, sortOrder: Long): Result<String> {
+    override suspend fun addScheduleItem(draft: ScheduleDraft, sortOrder: Long): Result<String> {
         var docPath = "users/unknown/schedules"
         return try {
             val uid = requireUserId()
@@ -220,7 +220,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun addScheduleItemsBulk(drafts: List<ScheduleDraft>, startingOrder: Long): Result<Int> {
+    override suspend fun addScheduleItemsBulk(drafts: List<ScheduleDraft>, startingOrder: Long): Result<Int> {
         var path = "users/unknown/schedules"
         return try {
             val uid = requireUserId()
@@ -256,18 +256,18 @@ class ChronoRepository(
         }
     }
 
-    suspend fun updateScheduleItem(
+    override suspend fun updateScheduleItem(
         scheduleId: String,
-        title: String? = null,
-        notes: String? = null,
-        tagId: String? = null,
-        timeMinutes: Long? = null,
-        durationMinutes: Long? = null,
-        enabled: Boolean? = null,
-        autoAlarm: Boolean? = null,
-        autoTimer: Boolean? = null,
-        sortOrder: Long? = null,
-        completedDate: String? = null
+        title: String?,
+        notes: String?,
+        tagId: String?,
+        timeMinutes: Long?,
+        durationMinutes: Long?,
+        enabled: Boolean?,
+        autoAlarm: Boolean?,
+        autoTimer: Boolean?,
+        sortOrder: Long?,
+        completedDate: String?
     ): Result<Unit> {
         var docPath = "users/unknown/schedules/$scheduleId"
         return try {
@@ -303,7 +303,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun swapScheduleOrder(first: ScheduleItem, second: ScheduleItem): Result<Unit> {
+    override suspend fun swapScheduleOrder(first: ScheduleItem, second: ScheduleItem): Result<Unit> {
         var path = "users/unknown/schedules"
         return try {
             val uid = requireUserId()
@@ -329,7 +329,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun deleteScheduleItem(scheduleId: String): Result<Unit> {
+    override suspend fun deleteScheduleItem(scheduleId: String): Result<Unit> {
         var docPath = "users/unknown/schedules/$scheduleId"
         return try {
             val uid = requireUserId()
@@ -346,7 +346,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun deleteAllSchedulesInTag(items: List<ScheduleItem>): Result<Int> {
+    override suspend fun deleteAllSchedulesInTag(items: List<ScheduleItem>): Result<Int> {
         var path = "users/unknown/schedules"
         return try {
             val uid = requireUserId()
@@ -372,7 +372,7 @@ class ChronoRepository(
 
     // --- CUSTOM TAG MUTATIONS ---
 
-    suspend fun addCustomTag(
+    override suspend fun addCustomTag(
         name: String,
         colorName: String,
         permanent: Boolean,
@@ -408,7 +408,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun deleteCustomTag(tagId: String): Result<Unit> {
+    override suspend fun deleteCustomTag(tagId: String): Result<Unit> {
         var docPath = "users/unknown/tags/$tagId"
         return try {
             val uid = requireUserId()
@@ -427,14 +427,14 @@ class ChronoRepository(
 
     // --- ALARM MUTATIONS ---
 
-    suspend fun addAlarm(
+    override suspend fun addAlarm(
         label: String,
         timeMinutes: Long,
-        enabled: Boolean = true,
-        fromSchedule: Boolean = false,
-        scheduleId: String = "",
-        tagId: String = "",
-        repeatDaily: Boolean = true
+        enabled: Boolean,
+        fromSchedule: Boolean,
+        scheduleId: String,
+        tagId: String,
+        repeatDaily: Boolean
     ): Result<AlarmItem> {
         var docPath = "users/unknown/alarms"
         return try {
@@ -475,12 +475,12 @@ class ChronoRepository(
         }
     }
 
-    suspend fun updateAlarm(
+    override suspend fun updateAlarm(
         alarmId: String,
-        enabled: Boolean? = null,
-        repeatDaily: Boolean? = null,
-        timeMinutes: Long? = null,
-        label: String? = null
+        enabled: Boolean?,
+        repeatDaily: Boolean?,
+        timeMinutes: Long?,
+        label: String?
     ): Result<Unit> {
         var docPath = "users/unknown/alarms/$alarmId"
         return try {
@@ -507,7 +507,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun deleteAlarm(alarmId: String): Result<Unit> {
+    override suspend fun deleteAlarm(alarmId: String): Result<Unit> {
         var docPath = "users/unknown/alarms/$alarmId"
         return try {
             val uid = requireUserId()
@@ -524,7 +524,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun deleteAllAlarms(alarms: List<AlarmItem>): Result<Int> {
+    override suspend fun deleteAllAlarms(alarms: List<AlarmItem>): Result<Int> {
         var path = "users/unknown/alarms"
         return try {
             val uid = requireUserId()
@@ -550,13 +550,13 @@ class ChronoRepository(
 
     // --- TIMER MUTATIONS ---
 
-    suspend fun addTimer(
+    override suspend fun addTimer(
         label: String,
         durationSeconds: Long,
-        selectedForBatch: Boolean = true,
-        fromSchedule: Boolean = false,
-        scheduleId: String = "",
-        groupName: String = ""
+        selectedForBatch: Boolean,
+        fromSchedule: Boolean,
+        scheduleId: String,
+        groupName: String
     ): Result<String> {
         var docPath = "users/unknown/timers"
         return try {
@@ -585,7 +585,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun updateTimerSelection(timerId: String, selectedForBatch: Boolean): Result<Unit> {
+    override suspend fun updateTimerSelection(timerId: String, selectedForBatch: Boolean): Result<Unit> {
         var docPath = "users/unknown/timers/$timerId"
         return try {
             val uid = requireUserId()
@@ -607,7 +607,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun deleteTimer(timerId: String): Result<Unit> {
+    override suspend fun deleteTimer(timerId: String): Result<Unit> {
         var docPath = "users/unknown/timers/$timerId"
         return try {
             val uid = requireUserId()
@@ -626,7 +626,7 @@ class ChronoRepository(
 
     // --- PREFERENCES / SECTION COLORS & SYNC ---
 
-    suspend fun ensurePreferencesDocument(): Result<Unit> {
+    override suspend fun ensurePreferencesDocument(): Result<Unit> {
         var docPath = "users/unknown/settings/preferences"
         return try {
             val uid = requireUserId()
@@ -646,7 +646,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun updatePreferencesFields(updates: Map<String, Any>): Result<Unit> {
+    override suspend fun updatePreferencesFields(updates: Map<String, Any>): Result<Unit> {
         var docPath = "users/unknown/settings/preferences"
         return try {
             val uid = requireUserId()
@@ -673,7 +673,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun triggerCloudBackupSync(): Result<Unit> {
+    override suspend fun triggerCloudBackupSync(): Result<Unit> {
         return updatePreferencesFields(mapOf("autoSyncEnabled" to true))
     }
 
@@ -698,7 +698,7 @@ class ChronoRepository(
 
     // --- AI CHAT HISTORY MUTATIONS ---
 
-    suspend fun createAiSession(title: String, firstPreview: String): Result<String> {
+    override suspend fun createAiSession(title: String, firstPreview: String): Result<String> {
         var docPath = "users/unknown/ai_sessions"
         return try {
             val uid = requireUserId()
@@ -721,7 +721,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun appendAiMessage(
+    override suspend fun appendAiMessage(
         sessionId: String,
         role: String,
         text: String,
@@ -766,7 +766,7 @@ class ChronoRepository(
         }
     }
 
-    suspend fun deleteAiSession(sessionId: String): Result<Unit> {
+    override suspend fun deleteAiSession(sessionId: String): Result<Unit> {
         var docPath = "users/unknown/ai_sessions/$sessionId"
         return try {
             val uid = requireUserId()

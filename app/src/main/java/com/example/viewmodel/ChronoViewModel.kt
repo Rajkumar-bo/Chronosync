@@ -13,7 +13,7 @@ import com.example.data.AiTagSuggestion
 import com.example.data.AlarmItem
 import com.example.data.AppPreferences
 import com.example.data.BuiltInTags
-import com.example.data.ChronoRepository
+import com.example.data.ChronoDataSource
 import com.example.data.CustomTag
 import com.example.data.ScheduleDraft
 import com.example.data.ScheduleItem
@@ -23,6 +23,7 @@ import com.example.data.UiState
 import com.example.data.formatDurationCompact
 import com.example.data.formatTime12h
 import com.example.data.todayDateKey
+import com.example.export.ImportedScheduleBundle
 import com.example.ui.theme.NamedColorPalette
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -60,10 +61,11 @@ sealed interface TagSuggestionUiState {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChronoViewModel(
-    private val repository: ChronoRepository,
+    private val repository: ChronoDataSource,
     private val aiService: AiCustomizerService,
     private val alarmScheduler: AlarmScheduler,
-    private val currentUserId: String
+    private val currentUserId: String,
+    private val isCloudMode: Boolean = true
 ) : ViewModel() {
 
     private fun <T> Flow<T>.toUiState(label: String): StateFlow<UiState<T>> =
@@ -145,6 +147,11 @@ class ChronoViewModel(
     private val _aiError = MutableStateFlow<String?>(null)
     val aiError: StateFlow<String?> = _aiError.asStateFlow()
 
+    private val _lastFailedAiPrompt = MutableStateFlow<Pair<String, String>?>(null)
+    val canRetryAiPrompt: StateFlow<Boolean> = _lastFailedAiPrompt
+        .map { it != null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
+
     private val _tagSuggestionState = MutableStateFlow<TagSuggestionUiState>(TagSuggestionUiState.Idle)
     val tagSuggestionState: StateFlow<TagSuggestionUiState> = _tagSuggestionState.asStateFlow()
 
@@ -154,7 +161,9 @@ class ChronoViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    private val _lastSyncStatus = MutableStateFlow("Cloud sync active")
+    private val _lastSyncStatus = MutableStateFlow(
+        if (isCloudMode) "Cloud sync active" else "Local device storage active (no Gmail)"
+    )
     val lastSyncStatus: StateFlow<String> = _lastSyncStatus.asStateFlow()
 
     private var timerTickerJob: Job? = null
@@ -825,6 +834,10 @@ class ChronoViewModel(
     }
 
     fun syncCloudBackupNow() {
+        if (!isCloudMode) {
+            postNotice("Saved locally on this device — sign in with Google to enable cloud sync")
+            return
+        }
         viewModelScope.launch {
             _lastSyncStatus.value = "Syncing to cloud..."
             repository.triggerCloudBackupSync()
@@ -845,20 +858,48 @@ class ChronoViewModel(
     fun startNewAiChat() {
         _activeSessionId.value = null
         _aiError.value = null
+        _lastFailedAiPrompt.value = null
     }
 
     fun selectAiSession(sessionId: String) {
         _activeSessionId.value = sessionId
         _aiError.value = null
+        _lastFailedAiPrompt.value = null
     }
 
     fun deleteAiSession(sessionId: String) {
         viewModelScope.launch {
             if (_activeSessionId.value == sessionId) {
                 _activeSessionId.value = null
+                _lastFailedAiPrompt.value = null
             }
             repository.deleteAiSession(sessionId)
                 .onSuccess { postNotice("Deleted chat from history") }
+        }
+    }
+
+    fun retryLastAiPrompt() {
+        val pending = _lastFailedAiPrompt.value ?: return
+        if (_aiLoading.value) return
+        val (sessionId, promptText) = pending
+        viewModelScope.launch {
+            _aiLoading.value = true
+            _aiError.value = null
+            try {
+                val currentCount = activeMessagesState.value.size.toLong().coerceAtLeast(1L)
+                runAiCustomizationRequest(
+                    sessionId = sessionId,
+                    promptText = promptText,
+                    currentMessageCount = currentCount
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(VM_TAG, "Unexpected error retrying AI prompt", e)
+                _aiError.value = e.localizedMessage ?: "AI request failed."
+            } finally {
+                _aiLoading.value = false
+            }
         }
     }
 
@@ -869,6 +910,7 @@ class ChronoViewModel(
         viewModelScope.launch {
             _aiLoading.value = true
             _aiError.value = null
+            _lastFailedAiPrompt.value = null
             try {
                 // Ensure session exists before writing messages (satisfies Firestore Parent Gate)
                 var sessionId = _activeSessionId.value
@@ -894,33 +936,11 @@ class ChronoViewModel(
                     newMessageCount = currentCount
                 )
 
-                // Call Firebase AI Logic with live app snapshot
-                val aiResult = aiService.sendCustomizationPrompt(
-                    userPrompt = trimmed,
-                    recentHistory = activeMessagesState.value,
-                    schedules = currentSchedules(),
-                    customTags = currentCustomTags(),
-                    timers = currentTimers(),
-                    preferences = preferencesState.value
+                runAiCustomizationRequest(
+                    sessionId = sessionId,
+                    promptText = trimmed,
+                    currentMessageCount = currentCount
                 )
-
-                aiResult.onSuccess { parsed ->
-                    val appliedNotes = executeAiActions(parsed.actions)
-                    val summary = appliedNotes.joinToString(" • ")
-                    currentCount += 1L
-                    repository.appendAiMessage(
-                        sessionId = sessionId,
-                        role = "model",
-                        text = parsed.reply,
-                        appliedActions = summary,
-                        newMessageCount = currentCount
-                    )
-                    if (appliedNotes.isNotEmpty()) {
-                        postNotice("AI applied ${appliedNotes.size} app change(s)")
-                    }
-                }.onFailure { err ->
-                    _aiError.value = err.localizedMessage ?: "AI request failed."
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -929,6 +949,40 @@ class ChronoViewModel(
             } finally {
                 _aiLoading.value = false
             }
+        }
+    }
+
+    private suspend fun runAiCustomizationRequest(
+        sessionId: String,
+        promptText: String,
+        currentMessageCount: Long
+    ) {
+        val aiResult = aiService.sendCustomizationPrompt(
+            userPrompt = promptText,
+            recentHistory = activeMessagesState.value,
+            schedules = currentSchedules(),
+            customTags = currentCustomTags(),
+            timers = currentTimers(),
+            preferences = preferencesState.value
+        )
+
+        aiResult.onSuccess { parsed ->
+            _lastFailedAiPrompt.value = null
+            val appliedNotes = executeAiActions(parsed.actions)
+            val summary = appliedNotes.joinToString(" • ")
+            repository.appendAiMessage(
+                sessionId = sessionId,
+                role = "model",
+                text = parsed.reply,
+                appliedActions = summary,
+                newMessageCount = currentMessageCount + 1L
+            )
+            if (appliedNotes.isNotEmpty()) {
+                postNotice("AI applied ${appliedNotes.size} app change(s)")
+            }
+        }.onFailure { err ->
+            _lastFailedAiPrompt.value = sessionId to promptText
+            _aiError.value = err.localizedMessage ?: "AI request failed."
         }
     }
 
@@ -1091,6 +1145,202 @@ class ChronoViewModel(
             else -> customTags.firstOrNull {
                 it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
             }?.id ?: BuiltInTags.COLLEGE
+        }
+    }
+
+    // --- PORTABLE LOCAL IMPORT (JSON / CSV) ---
+
+    fun importScheduleBundle(
+        bundle: ImportedScheduleBundle,
+        replaceExistingSchedules: Boolean,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            try {
+                val existingTags = currentCustomTags().toMutableList()
+                val sourceIdToActualId = mutableMapOf<String, String>()
+                var createdTagsCount = 0
+
+                // 1. Ensure custom tags from JSON exist
+                for (spec in bundle.customTags) {
+                    val existing = existingTags.firstOrNull {
+                        it.name.equals(spec.name, ignoreCase = true) ||
+                            (spec.sourceId.isNotBlank() && it.id == spec.sourceId)
+                    }
+                    if (existing != null) {
+                        if (spec.sourceId.isNotBlank()) sourceIdToActualId[spec.sourceId] = existing.id
+                    } else {
+                        val nextOrder = (existingTags.maxOfOrNull { it.sortOrder } ?: 2L) + 1L
+                        val resolved = NamedColorPalette.resolve(spec.colorName)
+                        repository.addCustomTag(
+                            name = spec.name,
+                            colorName = resolved.canonicalName,
+                            permanent = spec.permanent,
+                            durationHours = spec.durationHours,
+                            sortOrder = nextOrder
+                        ).onSuccess { newId ->
+                            createdTagsCount++
+                            if (spec.sourceId.isNotBlank()) sourceIdToActualId[spec.sourceId] = newId
+                            existingTags.add(
+                                CustomTag(
+                                    id = newId,
+                                    name = spec.name,
+                                    colorName = resolved.canonicalName,
+                                    permanent = spec.permanent,
+                                    durationHours = spec.durationHours,
+                                    sortOrder = nextOrder
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // Helper to resolve or create a tag referenced by name/id in schedules
+                suspend fun resolveOrCreateTagId(rawRef: String): String {
+                    val trimmed = rawRef.trim()
+                    val lower = trimmed.lowercase(Locale.US)
+                    if (lower.isEmpty() || lower == "college") return BuiltInTags.COLLEGE
+                    if (lower == "vacation" || lower == "holiday") return BuiltInTags.VACATION
+                    if (lower == "call_list" || lower == "call list" || lower == "calls") return BuiltInTags.CALL_LIST
+
+                    sourceIdToActualId[trimmed]?.let { return it }
+
+                    existingTags.firstOrNull {
+                        it.id.equals(trimmed, ignoreCase = true) || it.name.equals(trimmed, ignoreCase = true)
+                    }?.let { return it.id }
+
+                    // Create a clean custom tag on-the-fly for unknown CSV/JSON tag names
+                    val cleanName = trimmed.take(50)
+                    val nextOrder = (existingTags.maxOfOrNull { it.sortOrder } ?: 2L) + 1L
+                    val createdId = repository.addCustomTag(
+                        name = cleanName,
+                        colorName = "Magenta",
+                        permanent = true,
+                        durationHours = 0L,
+                        sortOrder = nextOrder
+                    ).getOrNull()
+
+                    return if (createdId != null) {
+                        createdTagsCount++
+                        existingTags.add(
+                            CustomTag(
+                                id = createdId,
+                                name = cleanName,
+                                colorName = "Magenta",
+                                permanent = true,
+                                sortOrder = nextOrder
+                            )
+                        )
+                        createdId
+                    } else {
+                        BuiltInTags.COLLEGE
+                    }
+                }
+
+                // 2. Optionally clear existing schedules before importing
+                val existingSchedules = currentSchedules()
+                if (replaceExistingSchedules && existingSchedules.isNotEmpty()) {
+                    repository.deleteAllSchedulesInTag(existingSchedules)
+                }
+
+                val existingScheduleKeys = if (replaceExistingSchedules) {
+                    mutableSetOf()
+                } else {
+                    existingSchedules.map {
+                        "${it.title.trim().lowercase(Locale.US)}|${it.tagId}|${it.timeMinutes}"
+                    }.toMutableSet()
+                }
+
+                // 3. Build schedule drafts (skipping exact duplicates when merging)
+                val draftsToImport = mutableListOf<ScheduleDraft>()
+                for (spec in bundle.schedules) {
+                    val resolvedTagId = resolveOrCreateTagId(spec.tagIdOrName)
+                    val key = "${spec.title.trim().lowercase(Locale.US)}|$resolvedTagId|${spec.timeMinutes}"
+                    if (key in existingScheduleKeys) continue
+                    existingScheduleKeys.add(key)
+                    draftsToImport.add(
+                        ScheduleDraft(
+                            title = spec.title,
+                            notes = spec.notes,
+                            tagId = resolvedTagId,
+                            timeMinutes = spec.timeMinutes,
+                            durationMinutes = spec.durationMinutes,
+                            enabled = spec.enabled,
+                            autoAlarm = spec.autoAlarm,
+                            autoTimer = spec.autoTimer
+                        )
+                    )
+                }
+
+                var importedSchedulesCount = 0
+                if (draftsToImport.isNotEmpty()) {
+                    val startOrder = if (replaceExistingSchedules) 0L
+                    else (existingSchedules.maxOfOrNull { it.sortOrder } ?: -1L) + 1L
+                    repository.addScheduleItemsBulk(draftsToImport, startOrder)
+                        .onSuccess { count -> importedSchedulesCount = count }
+                }
+
+                // 4. Import alarms (skipping exact duplicates)
+                val existingAlarmKeys = currentAlarms().map {
+                    "${it.label.trim().lowercase(Locale.US)}|${it.timeMinutes}"
+                }.toMutableSet()
+                var importedAlarmsCount = 0
+                for (alarmSpec in bundle.alarms) {
+                    val key = "${alarmSpec.label.trim().lowercase(Locale.US)}|${alarmSpec.timeMinutes}"
+                    if (key in existingAlarmKeys) continue
+                    existingAlarmKeys.add(key)
+                    repository.addAlarm(
+                        label = alarmSpec.label,
+                        timeMinutes = alarmSpec.timeMinutes,
+                        enabled = alarmSpec.enabled,
+                        fromSchedule = false,
+                        scheduleId = "",
+                        tagId = "",
+                        repeatDaily = alarmSpec.repeatDaily
+                    ).onSuccess { alarm ->
+                        alarmScheduler.scheduleAlarm(alarm)
+                        importedAlarmsCount++
+                    }
+                }
+
+                // 5. Import timers (skipping exact duplicates)
+                val existingTimerKeys = currentTimers().map {
+                    "${it.label.trim().lowercase(Locale.US)}|${it.durationSeconds}"
+                }.toMutableSet()
+                var importedTimersCount = 0
+                for (timerSpec in bundle.timers) {
+                    val key = "${timerSpec.label.trim().lowercase(Locale.US)}|${timerSpec.durationSeconds}"
+                    if (key in existingTimerKeys) continue
+                    existingTimerKeys.add(key)
+                    repository.addTimer(
+                        label = timerSpec.label,
+                        durationSeconds = timerSpec.durationSeconds,
+                        selectedForBatch = timerSpec.selectedForBatch,
+                        fromSchedule = false,
+                        scheduleId = "",
+                        groupName = timerSpec.groupName
+                    ).onSuccess { importedTimersCount++ }
+                }
+
+                val summaryParts = buildList {
+                    if (importedSchedulesCount > 0) add("$importedSchedulesCount schedule(s)")
+                    if (createdTagsCount > 0) add("$createdTagsCount tag(s)")
+                    if (importedAlarmsCount > 0) add("$importedAlarmsCount alarm(s)")
+                    if (importedTimersCount > 0) add("$importedTimersCount timer(s)")
+                }
+                if (summaryParts.isEmpty()) {
+                    postNotice("All items from ${bundle.formatLabel} were already in your schedule")
+                } else {
+                    postNotice("Imported ${summaryParts.joinToString(", ")} from ${bundle.formatLabel}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(VM_TAG, "Import failed", e)
+                postNotice(e.localizedMessage ?: "Failed to import schedule file")
+            } finally {
+                onComplete()
+            }
         }
     }
 

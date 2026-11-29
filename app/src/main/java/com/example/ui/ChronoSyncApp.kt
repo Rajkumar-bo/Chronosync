@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -61,15 +62,21 @@ import com.example.alarm.AlarmScheduler
 import com.example.data.AiCustomizerService
 import com.example.data.BuiltInTags
 import com.example.data.ChronoRepository
+import com.example.data.GuestModeCache
+import com.example.data.LocalChronoRepository
 import com.example.data.UiState
 import com.example.export.ChronoExporter
+import com.example.export.ChronoImporter
 import com.example.export.ExportFormat
 import com.example.export.ExportOptions
 import com.example.export.ExportSnapshot
+import com.example.export.ImportedScheduleBundle
+import com.example.firebase.onGoogleSignInClicked
 import com.example.firebase.signOutFromGoogle
 import com.example.ui.theme.ChronoSyncTheme
 import com.example.ui.theme.NamedColorPalette
 import com.example.ui.theme.SectionColorScheme
+import com.example.ui.theme.ThemePreferenceCache
 import com.example.viewmodel.ChronoViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -91,59 +98,133 @@ private enum class MainTab(
 
 @Composable
 fun ChronoSyncRootApp() {
+    val context = LocalContext.current
+    val systemDark = isSystemInDarkTheme()
+    var cachedDarkTheme by remember {
+        mutableStateOf(ThemePreferenceCache.loadDarkTheme(context, fallback = systemDark))
+    }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var isGuestMode by remember { mutableStateOf(GuestModeCache.isGuestModeEnabled(context)) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
+            if (auth.currentUser != null && isGuestMode) {
+                GuestModeCache.setGuestMode(context, false)
+                isGuestMode = false
+            }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
-    if (user == null) {
-        ChronoSyncTheme(darkTheme = true) {
-            AuthScreen(
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser }
-            )
+    when {
+        user != null -> {
+            // Key composition & ViewModel by uid so switching accounts tears down listeners cleanly
+            key("cloud_${user.uid}") {
+                AuthenticatedChronoWorkspace(
+                    sessionKey = "cloud_${user.uid}",
+                    currentUserId = user.uid,
+                    isGuestMode = false,
+                    userDisplayName = user.displayName.orEmpty(),
+                    userEmail = user.email.orEmpty(),
+                    initialDarkTheme = cachedDarkTheme,
+                    onPersistLocalTheme = { dark ->
+                        cachedDarkTheme = dark
+                        ThemePreferenceCache.saveDarkTheme(context, dark)
+                    },
+                    onExitGuestMode = {},
+                    onCloudSignInSuccess = { currentUser = Firebase.auth.currentUser }
+                )
+            }
         }
-    } else {
-        // Key composition & ViewModel by uid so switching accounts tears down listeners cleanly
-        key(user.uid) {
-            AuthenticatedChronoWorkspace(
-                currentUserId = user.uid,
-                userDisplayName = user.displayName.orEmpty(),
-                userEmail = user.email.orEmpty()
-            )
+
+        isGuestMode -> {
+            key("local_guest") {
+                AuthenticatedChronoWorkspace(
+                    sessionKey = "local_guest",
+                    currentUserId = "local_guest",
+                    isGuestMode = true,
+                    userDisplayName = "Local User",
+                    userEmail = "Local Device Storage (No Gmail)",
+                    initialDarkTheme = cachedDarkTheme,
+                    onPersistLocalTheme = { dark ->
+                        cachedDarkTheme = dark
+                        ThemePreferenceCache.saveDarkTheme(context, dark)
+                    },
+                    onExitGuestMode = {
+                        GuestModeCache.setGuestMode(context, false)
+                        isGuestMode = false
+                    },
+                    onCloudSignInSuccess = {
+                        GuestModeCache.setGuestMode(context, false)
+                        isGuestMode = false
+                        currentUser = Firebase.auth.currentUser
+                    }
+                )
+            }
+        }
+
+        else -> {
+            ChronoSyncTheme(darkTheme = cachedDarkTheme) {
+                AuthScreen(
+                    darkTheme = cachedDarkTheme,
+                    onToggleTheme = { dark ->
+                        cachedDarkTheme = dark
+                        ThemePreferenceCache.saveDarkTheme(context, dark)
+                    },
+                    onAuthSuccess = {
+                        GuestModeCache.setGuestMode(context, false)
+                        isGuestMode = false
+                        currentUser = Firebase.auth.currentUser
+                    },
+                    onContinueWithoutGoogle = {
+                        GuestModeCache.setGuestMode(context, true)
+                        isGuestMode = true
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun AuthenticatedChronoWorkspace(
+    sessionKey: String,
     currentUserId: String,
+    isGuestMode: Boolean,
     userDisplayName: String,
-    userEmail: String
+    userEmail: String,
+    initialDarkTheme: Boolean,
+    onPersistLocalTheme: (Boolean) -> Unit,
+    onExitGuestMode: () -> Unit,
+    onCloudSignInSuccess: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    var isSigningInFromSettings by remember { mutableStateOf(false) }
 
     val viewModel: ChronoViewModel = viewModel(
-        key = currentUserId,
+        key = sessionKey,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val dataSource = if (isGuestMode) {
+                    LocalChronoRepository(app.applicationContext)
+                } else {
+                    val databaseId = app.getString(R.string.firestore_database_id)
+                    ChronoRepository(FirebaseFirestore.getInstance(databaseId))
+                }
                 ChronoViewModel(
-                    repository = ChronoRepository(db),
+                    repository = dataSource,
                     aiService = AiCustomizerService(),
                     alarmScheduler = AlarmScheduler(app.applicationContext),
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    isCloudMode = !isGuestMode
                 )
             }
         }
@@ -159,6 +240,7 @@ private fun AuthenticatedChronoWorkspace(
     val activeMessages by viewModel.activeMessagesState.collectAsStateWithLifecycle()
     val aiLoading by viewModel.aiLoading.collectAsStateWithLifecycle()
     val aiError by viewModel.aiError.collectAsStateWithLifecycle()
+    val canRetryAiPrompt by viewModel.canRetryAiPrompt.collectAsStateWithLifecycle()
     val tagSuggestionState by viewModel.tagSuggestionState.collectAsStateWithLifecycle()
     val activeTimers by viewModel.activeTimers.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
@@ -235,6 +317,30 @@ private fun AuthenticatedChronoWorkspace(
     var exportDialogTagName by remember { mutableStateOf<String?>(null) }
     var pendingExportOptions by remember { mutableStateOf(ExportOptions()) }
     var isExporting by remember { mutableStateOf(false) }
+    var pendingImportBundle by remember { mutableStateOf<ImportedScheduleBundle?>(null) }
+
+    val createJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ExportFormat.JSON.mimeType),
+        onResult = { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                isExporting = true
+                ChronoExporter.exportToUri(
+                    context = context,
+                    uri = uri,
+                    format = ExportFormat.JSON,
+                    snapshot = exportSnapshot,
+                    options = pendingExportOptions
+                ).onSuccess { count ->
+                    viewModel.showNotice("Saved JSON backup with $count record(s)")
+                    showExportDialog = false
+                }.onFailure { err ->
+                    viewModel.showNotice(err.localizedMessage ?: "Failed to export JSON file")
+                }
+                isExporting = false
+            }
+        }
+    )
 
     val createCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(ExportFormat.CSV.mimeType),
@@ -282,10 +388,42 @@ private fun AuthenticatedChronoWorkspace(
         }
     )
 
+    val openImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                isExporting = true
+                ChronoImporter.importFromUri(context, uri)
+                    .onSuccess { bundle ->
+                        showExportDialog = false
+                        pendingImportBundle = bundle
+                    }
+                    .onFailure { err ->
+                        viewModel.showNotice(err.localizedMessage ?: "Could not import selected file")
+                    }
+                isExporting = false
+            }
+        }
+    )
+
+    fun launchImportPicker() {
+        openImportLauncher.launch(
+            arrayOf(
+                "application/json",
+                "text/csv",
+                "text/comma-separated-values",
+                "text/plain",
+                "*/*"
+            )
+        )
+    }
+
     fun launchSaveExport(format: ExportFormat, options: ExportOptions) {
         pendingExportOptions = options
         val fileName = ChronoExporter.buildSuggestedFileName(format, options.scopeLabel)
         when (format) {
+            ExportFormat.JSON -> createJsonLauncher.launch(fileName)
             ExportFormat.CSV -> createCsvLauncher.launch(fileName)
             ExportFormat.PDF -> createPdfLauncher.launch(fileName)
         }
@@ -345,8 +483,23 @@ private fun AuthenticatedChronoWorkspace(
         MainTab.SETTINGS -> sectionColorScheme.settings
     }
 
+    // Instant local theme state synchronized bidirectionally with Firestore preferences
+    var activeDarkTheme by remember { mutableStateOf(initialDarkTheme) }
+    LaunchedEffect(preferences.darkTheme, preferences.updatedAt) {
+        if (preferences.updatedAt != null || preferences.createdAt != null) {
+            activeDarkTheme = preferences.darkTheme
+            onPersistLocalTheme(preferences.darkTheme)
+        }
+    }
+
+    val handleToggleTheme: (Boolean) -> Unit = { dark ->
+        activeDarkTheme = dark
+        onPersistLocalTheme(dark)
+        viewModel.updateAutomationSettings(darkTheme = dark)
+    }
+
     ChronoSyncTheme(
-        darkTheme = preferences.darkTheme,
+        darkTheme = activeDarkTheme,
         sectionColors = sectionColorScheme,
         activeAccent = currentAccent
     ) {
@@ -443,7 +596,9 @@ private fun AuthenticatedChronoWorkspace(
                                 tagSuggestionState = tagSuggestionState,
                                 onRequestAiTagSuggestion = viewModel::requestAiTagSuggestion,
                                 onClearAiTagSuggestion = viewModel::clearAiTagSuggestion,
-                                onCreateSuggestedCustomTag = viewModel::createSuggestedCustomTag
+                                onCreateSuggestedCustomTag = viewModel::createSuggestedCustomTag,
+                                darkTheme = activeDarkTheme,
+                                onToggleTheme = handleToggleTheme
                             )
 
                             MainTab.CLOCK -> ClockScreen(
@@ -498,7 +653,9 @@ private fun AuthenticatedChronoWorkspace(
                                     } else {
                                         viewModel.testGentleEarlyAlert()
                                     }
-                                }
+                                },
+                                darkTheme = activeDarkTheme,
+                                onToggleTheme = handleToggleTheme
                             )
 
                             MainTab.AI -> AiCustomizerScreen(
@@ -507,16 +664,20 @@ private fun AuthenticatedChronoWorkspace(
                                 messages = activeMessages,
                                 isLoading = aiLoading,
                                 errorMessage = aiError,
+                                canRetry = canRetryAiPrompt,
                                 onNewChat = viewModel::startNewAiChat,
                                 onSelectSession = viewModel::selectAiSession,
                                 onDeleteSession = viewModel::deleteAiSession,
                                 onSendPrompt = viewModel::sendAiPrompt,
+                                onRetryLastPrompt = viewModel::retryLastAiPrompt,
                                 onCopiedNotice = { msg ->
                                     viewModel.showNotice(msg)
                                 }
                             )
 
                             MainTab.SETTINGS -> SettingsScreen(
+                                isGuestMode = isGuestMode,
+                                isSigningIn = isSigningInFromSettings,
                                 userDisplayName = userDisplayName,
                                 userEmail = userEmail,
                                 preferences = preferences,
@@ -526,10 +687,29 @@ private fun AuthenticatedChronoWorkspace(
                                 onToggleAutoSync = { enabled ->
                                     viewModel.updateAutomationSettings(autoSyncEnabled = enabled)
                                 },
-                                onToggleDarkTheme = { dark ->
-                                    viewModel.updateAutomationSettings(darkTheme = dark)
-                                },
+                                darkTheme = activeDarkTheme,
+                                onToggleDarkTheme = handleToggleTheme,
                                 onSyncNow = viewModel::syncCloudBackupNow,
+                                onSignInWithGoogle = {
+                                    isSigningInFromSettings = true
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        onAuthSuccess = {
+                                            isSigningInFromSettings = false
+                                            onCloudSignInSuccess()
+                                        },
+                                        onAuthError = { msg ->
+                                            isSigningInFromSettings = false
+                                            viewModel.showNotice(msg)
+                                        },
+                                        scope = scope,
+                                        onAuthCancelled = {
+                                            isSigningInFromSettings = false
+                                        }
+                                    )
+                                },
+                                onExitGuestMode = onExitGuestMode,
                                 onSignOut = {
                                     signOutFromGoogle(
                                         credentialManager = credentialManager,
@@ -539,12 +719,16 @@ private fun AuthenticatedChronoWorkspace(
                                 exportSummaryText = "${exportSnapshot.schedules.size} events • " +
                                     "${exportSnapshot.alarms.size + exportSnapshot.timers.size} alarms/timers • " +
                                     "${exportSnapshot.aiSessions.size} AI logs",
+                                onQuickExportJson = {
+                                    launchSaveExport(ExportFormat.JSON, ExportOptions())
+                                },
                                 onQuickExportCsv = {
                                     launchSaveExport(ExportFormat.CSV, ExportOptions())
                                 },
                                 onQuickExportPdf = {
                                     launchSaveExport(ExportFormat.PDF, ExportOptions())
                                 },
+                                onImportScheduleFile = ::launchImportPicker,
                                 onOpenExportOptions = {
                                     exportDialogTagId = null
                                     exportDialogTagName = null
@@ -566,7 +750,20 @@ private fun AuthenticatedChronoWorkspace(
                 isExporting = isExporting,
                 onDismiss = { showExportDialog = false },
                 onSaveToDevice = ::launchSaveExport,
-                onShareFile = ::launchShareExport
+                onShareFile = ::launchShareExport,
+                onImportFromFile = ::launchImportPicker
+            )
+        }
+
+        pendingImportBundle?.let { bundle ->
+            ImportScheduleConfirmDialog(
+                bundle = bundle,
+                accentColor = currentAccent,
+                onDismiss = { pendingImportBundle = null },
+                onConfirmImport = { replaceExisting ->
+                    pendingImportBundle = null
+                    viewModel.importScheduleBundle(bundle, replaceExistingSchedules = replaceExisting)
+                }
             )
         }
     }

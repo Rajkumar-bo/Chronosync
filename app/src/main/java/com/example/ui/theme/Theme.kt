@@ -1,5 +1,8 @@
 package com.example.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -8,9 +11,12 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 
 @Immutable
 data class SectionColorScheme(
@@ -25,6 +31,28 @@ data class SectionColorScheme(
 )
 
 val LocalSectionColors = staticCompositionLocalOf { SectionColorScheme() }
+
+object ThemePreferenceCache {
+    private const val PREFS_NAME = "chronosync_theme_prefs"
+    private const val KEY_DARK_THEME = "dark_theme"
+
+    fun loadDarkTheme(context: Context, fallback: Boolean = true): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return if (prefs.contains(KEY_DARK_THEME)) {
+            prefs.getBoolean(KEY_DARK_THEME, fallback)
+        } else {
+            fallback
+        }
+    }
+
+    fun saveDarkTheme(context: Context, darkTheme: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DARK_THEME, darkTheme)
+            .apply()
+    }
+}
 
 private val ChronoDarkColorScheme = darkColorScheme(
     primary = DefaultPrimary,
@@ -43,9 +71,17 @@ private val ChronoDarkColorScheme = darkColorScheme(
     onSurface = ObsidianOnSurface,
     surfaceVariant = ObsidianSurfaceHigh,
     onSurfaceVariant = ObsidianOnSurfaceMuted,
+    surfaceContainerLowest = Color(0xFF070B16),
+    surfaceContainerLow = Color(0xFF0E1425),
+    surfaceContainer = ObsidianSurface,
+    surfaceContainerHigh = ObsidianSurfaceHigh,
+    surfaceContainerHighest = Color(0xFF222E4B),
     outline = ObsidianOutline,
+    outlineVariant = Color(0xFF1E293B),
     error = ErrorRed,
-    onError = Color.White
+    onError = Color.White,
+    errorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color(0xFFFEE2E2)
 )
 
 private val ChronoLightColorScheme = lightColorScheme(
@@ -65,9 +101,17 @@ private val ChronoLightColorScheme = lightColorScheme(
     onSurface = EditorialLightOnSurface,
     surfaceVariant = EditorialLightSurfaceHigh,
     onSurfaceVariant = EditorialLightOnSurfaceMuted,
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF8FAFC),
+    surfaceContainer = Color(0xFFF1F5F9),
+    surfaceContainerHigh = EditorialLightSurfaceHigh,
+    surfaceContainerHighest = Color(0xFFE2E8F0),
     outline = EditorialLightOutline,
+    outlineVariant = Color(0xFFE2E8F0),
     error = ErrorRed,
-    onError = Color.White
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF991B1B)
 )
 
 val ChronoShapes = Shapes(
@@ -92,6 +136,19 @@ fun ChronoSyncTheme(
         onPrimaryContainer = if (darkTheme) Color.White else Color(0xFF0F172A)
     )
 
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val activity = view.context.findActivity()
+            val window = activity?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
+            }
+        }
+    }
+
     CompositionLocalProvider(LocalSectionColors provides sectionColors) {
         MaterialTheme(
             colorScheme = dynamicScheme,
@@ -100,4 +157,10 @@ fun ChronoSyncTheme(
             content = content
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

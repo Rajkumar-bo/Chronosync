@@ -24,9 +24,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TableChart
@@ -34,6 +39,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -63,6 +70,8 @@ import com.example.ui.theme.NamedColorPalette
 
 @Composable
 fun SettingsScreen(
+    isGuestMode: Boolean,
+    isSigningIn: Boolean,
     userDisplayName: String,
     userEmail: String,
     preferences: AppPreferences,
@@ -70,15 +79,21 @@ fun SettingsScreen(
     onUpdateSectionColorByName: (SectionKey, String) -> Unit,
     onResetAllColors: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
+    darkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
+    onSignInWithGoogle: () -> Unit,
+    onExitGuestMode: () -> Unit,
     onSignOut: () -> Unit,
     exportSummaryText: String,
+    onQuickExportJson: () -> Unit,
     onQuickExportCsv: () -> Unit,
     onQuickExportPdf: () -> Unit,
+    onImportScheduleFile: () -> Unit,
     onOpenExportOptions: () -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
+    val haptics = rememberChronoHaptics()
     val settingsAccent = sectionColors.settings
     val onSettingsAccent = NamedColorPalette.onColorFor(settingsAccent)
 
@@ -128,14 +143,15 @@ fun SettingsScreen(
             }
         }
 
-        // Google Account & Auto-Sync / Backup Card
+        // Account & Storage Mode Card (Google Cloud Sync or Local Mode without Gmail)
         item {
+            val statusAccent = if (isGuestMode) settingsAccent else Color(0xFF10B981)
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, Color(0xFF10B981).copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                    .border(1.dp, statusAccent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -148,79 +164,143 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .size(42.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF10B981).copy(alpha = 0.18f)),
+                                    .background(statusAccent.copy(alpha = 0.18f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Filled.CloudDone, contentDescription = null, tint = Color(0xFF10B981))
+                                Icon(
+                                    imageVector = if (isGuestMode) Icons.Filled.PhoneAndroid else Icons.Filled.CloudDone,
+                                    contentDescription = null,
+                                    tint = statusAccent
+                                )
                             }
                             Spacer(Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = userDisplayName.ifBlank { "Google Account" },
+                                    text = if (isGuestMode) "Local Mode (No Gmail)" else userDisplayName.ifBlank { "Google Account" },
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = userEmail.ifBlank { "Signed in with Google" },
+                                    text = if (isGuestMode) "All data is stored privately on this device"
+                                    else userEmail.ifBlank { "Signed in with Google" },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
                                     text = lastSyncStatus,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF10B981)
+                                    color = statusAccent
                                 )
                             }
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-Sync & Cloud Backup", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "Restores all data automatically on any device you install ChronoSync on",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (isGuestMode) {
+                        Text(
+                            text = "You're using ChronoSync without a Gmail account. Sign in with Google anytime if you want automatic cloud sync across devices.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    haptics.confirm()
+                                    onSignInWithGoogle()
+                                },
+                                enabled = !isSigningIn,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_google_sign_in_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
+                            ) {
+                                if (isSigningIn) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = onSettingsAccent,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Filled.Login,
+                                        contentDescription = null,
+                                        tint = onSettingsAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isSigningIn) "Signing in..." else "Sign in Google",
+                                    color = onSettingsAccent
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.tick()
+                                    onExitGuestMode()
+                                },
+                                enabled = !isSigningIn,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("exit_guest_mode_button")
+                            ) {
+                                Text("Login Screen")
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-Sync & Cloud Backup", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Restores all data automatically on any device you install ChronoSync on",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = preferences.autoSyncEnabled,
+                                onCheckedChange = {
+                                    haptics.toggle(it)
+                                    onToggleAutoSync(it)
+                                },
+                                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF10B981))
                             )
                         }
-                        Switch(
-                            checked = preferences.autoSyncEnabled,
-                            onCheckedChange = onToggleAutoSync,
-                            colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF10B981))
-                        )
-                    }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onSyncNow,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("sync_backup_now_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
-                        ) {
-                            Icon(Icons.Filled.CloudSync, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Backup Now", color = onSettingsAccent)
-                        }
-                        OutlinedButton(
-                            onClick = onSignOut,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("sign_out_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Sign Out")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    haptics.confirm()
+                                    onSyncNow()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("sync_backup_now_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
+                            ) {
+                                Icon(Icons.Filled.CloudSync, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Backup Now", color = onSettingsAccent)
+                            }
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("sign_out_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Sign Out")
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Export Records (CSV & PDF) Card
+        // Portable Local Backup: Export & Import (JSON, CSV, PDF) Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -247,9 +327,9 @@ fun SettingsScreen(
                             }
                             Spacer(Modifier.width(12.dp))
                             Column {
-                                Text("Export Records (CSV & PDF)", style = MaterialTheme.typography.titleMedium)
+                                Text("Local Backup: Export & Import", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = "Download scheduled events & history for external record keeping",
+                                    text = "Export JSON, CSV, or PDF locally and restore anytime without cloud reliance",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -262,69 +342,162 @@ fun SettingsScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
-                            onClick = onQuickExportCsv,
+                            onClick = {
+                                haptics.confirm()
+                                onQuickExportJson()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_export_json_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
+                        ) {
+                            Icon(Icons.Filled.Code, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("JSON", color = onSettingsAccent, style = MaterialTheme.typography.labelLarge)
+                        }
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                onQuickExportCsv()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("settings_export_csv_button"),
                             colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
                         ) {
-                            Icon(Icons.Filled.TableChart, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Export CSV", color = onSettingsAccent)
+                            Icon(Icons.Filled.TableChart, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("CSV", color = onSettingsAccent, style = MaterialTheme.typography.labelLarge)
                         }
                         Button(
-                            onClick = onQuickExportPdf,
+                            onClick = {
+                                haptics.tick()
+                                onQuickExportPdf()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("settings_export_pdf_button"),
                             colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
                         ) {
-                            Icon(Icons.Filled.PictureAsPdf, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Export PDF", color = onSettingsAccent)
+                            Icon(Icons.Filled.PictureAsPdf, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("PDF", color = onSettingsAccent, style = MaterialTheme.typography.labelLarge)
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = onOpenExportOptions,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_customize_export_button")
-                    ) {
-                        Text("Customize Sections & Share File")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptics.tick()
+                                onImportScheduleFile()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_import_schedule_button")
+                        ) {
+                            Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import JSON/CSV")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                haptics.tick()
+                                onOpenExportOptions()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_customize_export_button")
+                        ) {
+                            Text("Options & Share")
+                        }
                     }
                 }
             }
         }
 
-        // Appearance Mode Card
+        // Material 3 Light / Dark Theme Switcher Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, settingsAccent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                    .testTag("theme_switcher_card")
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.DarkMode, contentDescription = null, tint = settingsAccent)
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("Dark Obsidian Surface", style = MaterialTheme.typography.titleSmall)
-                            Text("Toggle between Obsidian Dark & Editorial Light", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = if (darkTheme) Icons.Filled.DarkMode else Icons.Filled.LightMode,
+                                contentDescription = null,
+                                tint = settingsAccent
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("App Theme (Material 3)", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (darkTheme) "Dark color scheme active" else "Light color scheme active",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
+                        Switch(
+                            checked = darkTheme,
+                            onCheckedChange = {
+                                haptics.toggle(it)
+                                onToggleDarkTheme(it)
+                            },
+                            modifier = Modifier.testTag("dark_theme_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = settingsAccent,
+                                checkedThumbColor = onSettingsAccent
+                            )
+                        )
                     }
-                    Switch(
-                        checked = preferences.darkTheme,
-                        onCheckedChange = onToggleDarkTheme,
-                        modifier = Modifier.testTag("dark_theme_switch")
-                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ThemeModeOptionCard(
+                            label = "Light Mode",
+                            icon = Icons.Filled.LightMode,
+                            selected = !darkTheme,
+                            accentColor = settingsAccent,
+                            testTagName = "theme_option_light",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                haptics.toggle(false)
+                                onToggleDarkTheme(false)
+                            }
+                        )
+                        ThemeModeOptionCard(
+                            label = "Dark Mode",
+                            icon = Icons.Filled.DarkMode,
+                            selected = darkTheme,
+                            accentColor = settingsAccent,
+                            testTagName = "theme_option_dark",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                haptics.toggle(true)
+                                onToggleDarkTheme(true)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -345,7 +518,10 @@ fun SettingsScreen(
                     )
                 }
                 TextButton(
-                    onClick = onResetAllColors,
+                    onClick = {
+                        haptics.tick()
+                        onResetAllColors()
+                    },
                     modifier = Modifier.testTag("reset_colors_button")
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -360,7 +536,10 @@ fun SettingsScreen(
             SectionColorNameEditorCard(
                 section = section,
                 savedColorName = preferences.colorNameFor(section),
-                onApplyColorName = { newName -> onUpdateSectionColorByName(section, newName) }
+                onApplyColorName = { newName ->
+                    haptics.confirm()
+                    onUpdateSectionColorByName(section, newName)
+                }
             )
         }
     }
@@ -484,6 +663,51 @@ private fun SectionColorNameEditorCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ThemeModeOptionCard(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    accentColor: Color,
+    testTagName: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val onAccent = NamedColorPalette.onColorFor(accentColor)
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) accentColor else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = modifier
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) accentColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(14.dp)
+            )
+            .testTag(testTagName)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) onAccent else MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }

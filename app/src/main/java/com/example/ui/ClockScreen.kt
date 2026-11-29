@@ -27,8 +27,10 @@ import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -118,9 +120,12 @@ fun ClockScreen(
     onDismissActiveTimer: (String) -> Unit,
     onUpdateAutoTimerEnabled: (Boolean) -> Unit,
     onToggleEarlyAlert: (Boolean) -> Unit,
-    onTestEarlyAlert: () -> Unit
+    onTestEarlyAlert: () -> Unit,
+    darkTheme: Boolean,
+    onToggleTheme: (Boolean) -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
+    val haptics = rememberChronoHaptics()
     val activeAccent = if (selectedSubTab == 0) sectionColors.alarms else sectionColors.timers
     val onActiveAccent = NamedColorPalette.onColorFor(activeAccent)
 
@@ -150,7 +155,7 @@ fun ClockScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (selectedSubTab == 0) "Alarms & Auto-Alarm" else "Timers & Multi-Timer",
                             style = MaterialTheme.typography.headlineMedium,
@@ -163,26 +168,52 @@ fun ClockScreen(
                             color = onActiveAccent.copy(alpha = 0.85f)
                         )
                     }
-                    Surface(
-                        onClick = {
-                            if (selectedSubTab == 0) showAddAlarmDialog = true
-                            else showAddTimerDialog = true
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = onActiveAccent.copy(alpha = 0.2f),
-                        modifier = Modifier.testTag(if (selectedSubTab == 0) "add_alarm_button" else "add_timer_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            onClick = {
+                                haptics.toggle(!darkTheme)
+                                onToggleTheme(!darkTheme)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = onActiveAccent.copy(alpha = 0.2f),
+                            modifier = Modifier.testTag("clock_theme_toggle_button")
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = "Add", tint = onActiveAccent, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (selectedSubTab == 0) "Alarm" else "Timer",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = onActiveAccent
-                            )
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                    contentDescription = if (darkTheme) "Switch to light theme" else "Switch to dark theme",
+                                    tint = onActiveAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                if (selectedSubTab == 0) showAddAlarmDialog = true
+                                else showAddTimerDialog = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = onActiveAccent.copy(alpha = 0.2f),
+                            modifier = Modifier.testTag(if (selectedSubTab == 0) "add_alarm_button" else "add_timer_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = "Add", tint = onActiveAccent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (selectedSubTab == 0) "Alarm" else "Timer",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = onActiveAccent
+                                )
+                            }
                         }
                     }
                 }
@@ -199,7 +230,10 @@ fun ClockScreen(
                         accent = activeAccent,
                         testTagName = "subtab_alarms",
                         modifier = Modifier.weight(1f),
-                        onClick = { onSelectSubTab(0) }
+                        onClick = {
+                            haptics.tick()
+                            onSelectSubTab(0)
+                        }
                     )
                     SubTabPill(
                         label = "Multi-Timers (${activeTimers.size})",
@@ -209,7 +243,10 @@ fun ClockScreen(
                         accent = activeAccent,
                         testTagName = "subtab_timers",
                         modifier = Modifier.weight(1f),
-                        onClick = { onSelectSubTab(1) }
+                        onClick = {
+                            haptics.tick()
+                            onSelectSubTab(1)
+                        }
                     )
                 }
             }
@@ -282,6 +319,7 @@ fun ClockScreen(
             accentColor = sectionColors.alarms,
             onDismiss = { showAddAlarmDialog = false },
             onSave = { label, minutes, repeat ->
+                haptics.confirm()
                 onAddManualAlarm(label, minutes, repeat)
                 showAddAlarmDialog = false
             }
@@ -303,6 +341,7 @@ fun ClockScreen(
                         items(schedules, key = { it.id }) { item ->
                             Surface(
                                 onClick = {
+                                    haptics.confirm()
                                     onSetAlarmFromSchedule(item)
                                     showPickScheduleAlarmDialog = false
                                 },
@@ -342,6 +381,7 @@ fun ClockScreen(
             accentColor = sectionColors.timers,
             onDismiss = { showAddTimerDialog = false },
             onSave = { label, seconds, selectedForBatch, groupName ->
+                haptics.confirm()
                 onAddManualTimer(label, seconds, selectedForBatch, groupName)
                 showAddTimerDialog = false
             }
@@ -405,6 +445,7 @@ private fun AlarmsTabContent(
     onTestEarlyAlert: () -> Unit
 ) {
     val alarms = (alarmsState as? UiState.Success)?.data.orEmpty()
+    val haptics = rememberChronoHaptics()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -454,7 +495,10 @@ private fun AlarmsTabContent(
                         Spacer(Modifier.width(8.dp))
                         Switch(
                             checked = preferences.earlyAlertEnabled,
-                            onCheckedChange = onToggleEarlyAlert,
+                            onCheckedChange = {
+                                haptics.toggle(it)
+                                onToggleEarlyAlert(it)
+                            },
                             modifier = Modifier.testTag("early_alert_switch"),
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = accentColor,
@@ -480,7 +524,10 @@ private fun AlarmsTabContent(
                         )
                         Spacer(Modifier.width(8.dp))
                         FilledTonalButton(
-                            onClick = onTestEarlyAlert,
+                            onClick = {
+                                haptics.confirm()
+                                onTestEarlyAlert()
+                            },
                             modifier = Modifier.testTag("test_early_alert_button")
                         ) {
                             Icon(
@@ -525,7 +572,10 @@ private fun AlarmsTabContent(
                         }
                         Switch(
                             checked = preferences.autoAlarmEnabled,
-                            onCheckedChange = { onUpdateAutoAlarmPrefs(it, null) },
+                            onCheckedChange = {
+                                haptics.toggle(it)
+                                onUpdateAutoAlarmPrefs(it, null)
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = accentColor,
                                 checkedThumbColor = NamedColorPalette.onColorFor(accentColor)
@@ -545,7 +595,10 @@ private fun AlarmsTabContent(
                         listOf(0L, 5L, 10L, 15L, 30L).forEach { mins ->
                             FilterChip(
                                 selected = preferences.autoAlarmLeadMinutes == mins,
-                                onClick = { onUpdateAutoAlarmPrefs(null, mins) },
+                                onClick = {
+                                    haptics.tick()
+                                    onUpdateAutoAlarmPrefs(null, mins)
+                                },
                                 label = { Text("${mins}m") }
                             )
                         }
@@ -553,7 +606,10 @@ private fun AlarmsTabContent(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = onAutoSetAlarmsFromSchedule,
+                            onClick = {
+                                haptics.confirm()
+                                onAutoSetAlarmsFromSchedule()
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("auto_set_alarms_button"),
@@ -592,7 +648,12 @@ private fun AlarmsTabContent(
             ) {
                 Text("Armed & Saved Alarms (${alarms.size})", style = MaterialTheme.typography.titleMedium)
                 if (alarms.isNotEmpty()) {
-                    TextButton(onClick = onDeleteAllAlarms) {
+                    TextButton(
+                        onClick = {
+                            haptics.heavyAction()
+                            onDeleteAllAlarms()
+                        }
+                    ) {
                         Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Clear All", color = MaterialTheme.colorScheme.error)
@@ -664,13 +725,21 @@ private fun AlarmsTabContent(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Switch(
                                         checked = alarm.enabled,
-                                        onCheckedChange = { onToggleAlarmEnabled(alarm) },
+                                        onCheckedChange = {
+                                            haptics.toggle(!alarm.enabled)
+                                            onToggleAlarmEnabled(alarm)
+                                        },
                                         colors = SwitchDefaults.colors(
                                             checkedTrackColor = accentColor,
                                             checkedThumbColor = NamedColorPalette.onColorFor(accentColor)
                                         )
                                     )
-                                    IconButton(onClick = { onDeleteAlarm(alarm) }) {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.heavyAction()
+                                            onDeleteAlarm(alarm)
+                                        }
+                                    ) {
                                         Icon(
                                             Icons.Filled.Delete,
                                             contentDescription = "Delete alarm",
@@ -706,6 +775,7 @@ private fun TimersTabContent(
     onUpdateAutoTimerEnabled: (Boolean) -> Unit
 ) {
     val timers = (timersState as? UiState.Success)?.data.orEmpty()
+    val haptics = rememberChronoHaptics()
     val selectedCount = timers.count { it.selectedForBatch }
 
     LazyColumn(
@@ -773,7 +843,10 @@ private fun TimersTabContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FilledTonalButton(
-                                onClick = { onToggleActiveTimerPause(run.runId) },
+                                onClick = {
+                                    haptics.toggle(!run.running)
+                                    onToggleActiveTimerPause(run.runId)
+                                },
                                 enabled = !run.finished
                             ) {
                                 Icon(
@@ -784,14 +857,29 @@ private fun TimersTabContent(
                                 Spacer(Modifier.width(4.dp))
                                 Text(if (run.running) "Pause" else "Resume")
                             }
-                            OutlinedButton(onClick = { onAddMinuteToActiveTimer(run.runId) }) {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.tick()
+                                    onAddMinuteToActiveTimer(run.runId)
+                                }
+                            ) {
                                 Text("+1m")
                             }
-                            IconButton(onClick = { onResetActiveTimer(run.runId) }) {
+                            IconButton(
+                                onClick = {
+                                    haptics.tick()
+                                    onResetActiveTimer(run.runId)
+                                }
+                            ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Reset timer")
                             }
                             Spacer(Modifier.weight(1f))
-                            IconButton(onClick = { onDismissActiveTimer(run.runId) }) {
+                            IconButton(
+                                onClick = {
+                                    haptics.tick()
+                                    onDismissActiveTimer(run.runId)
+                                }
+                            ) {
                                 Icon(Icons.Filled.Close, contentDescription = "Dismiss timer")
                             }
                         }
@@ -825,7 +913,10 @@ private fun TimersTabContent(
                         }
                         Switch(
                             checked = preferences.autoTimerEnabled,
-                            onCheckedChange = onUpdateAutoTimerEnabled,
+                            onCheckedChange = {
+                                haptics.toggle(it)
+                                onUpdateAutoTimerEnabled(it)
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = accentColor,
                                 checkedThumbColor = NamedColorPalette.onColorFor(accentColor)
@@ -834,7 +925,10 @@ private fun TimersTabContent(
                     }
 
                     Button(
-                        onClick = onLaunchSelectedTimersOneClick,
+                        onClick = {
+                            haptics.confirm()
+                            onLaunchSelectedTimersOneClick()
+                        },
                         enabled = selectedCount > 0,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -854,7 +948,10 @@ private fun TimersTabContent(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = onLaunchAllTimersOneClick,
+                            onClick = {
+                                haptics.confirm()
+                                onLaunchAllTimersOneClick()
+                            },
                             enabled = timers.isNotEmpty(),
                             modifier = Modifier
                                 .weight(1f)
@@ -863,7 +960,10 @@ private fun TimersTabContent(
                             Text("Run All (${timers.size})")
                         }
                         FilledTonalButton(
-                            onClick = onAutoSetTimersFromSchedule,
+                            onClick = {
+                                haptics.confirm()
+                                onAutoSetTimersFromSchedule()
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("auto_set_timers_button")
@@ -922,7 +1022,10 @@ private fun TimersTabContent(
                             ) {
                                 Checkbox(
                                     checked = timer.selectedForBatch,
-                                    onCheckedChange = { onToggleTimerBatchSelection(timer) },
+                                    onCheckedChange = {
+                                        haptics.toggle(!timer.selectedForBatch)
+                                        onToggleTimerBatchSelection(timer)
+                                    },
                                     colors = CheckboxDefaults.colors(checkedColor = accentColor)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
@@ -944,7 +1047,10 @@ private fun TimersTabContent(
                                     }
                                 }
                                 IconButton(
-                                    onClick = { onStartSingleTimer(timer) },
+                                    onClick = {
+                                        haptics.confirm()
+                                        onStartSingleTimer(timer)
+                                    },
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(accentColor.copy(alpha = 0.16f))
@@ -955,7 +1061,12 @@ private fun TimersTabContent(
                                         tint = accentColor
                                     )
                                 }
-                                IconButton(onClick = { onDeleteTimer(timer) }) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.heavyAction()
+                                        onDeleteTimer(timer)
+                                    }
+                                ) {
                                     Icon(
                                         Icons.Filled.Delete,
                                         contentDescription = "Delete timer",
