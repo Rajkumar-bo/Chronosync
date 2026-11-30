@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
-    <string name="firestore_database_id" translatable="false">ai-studio-android-chronosy-633ed9c1-dd59-45e1-9ce2-c2a4f4dc5b6e</string>
+    <string name="firestore_database_id" translatable="false">(default)</string>
     <string name="recaptcha_site_key" translatable="false">6Lfg5zYuAAAAACN8fjpzrF_DjX9d-03hH3ABB1MC</string>
 </resources>
