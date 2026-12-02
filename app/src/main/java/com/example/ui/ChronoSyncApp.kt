@@ -284,6 +284,7 @@ private fun AuthenticatedChronoWorkspace(
     val aiProviderConfig by viewModel.aiProviderConfig.collectAsStateWithLifecycle()
     val aiConnectionTestStatus by viewModel.aiConnectionTestStatus.collectAsStateWithLifecycle()
     val isTestingAiConnection by viewModel.isTestingAiConnection.collectAsStateWithLifecycle()
+    val pendingFocusTagId by viewModel.pendingFocusTagId.collectAsStateWithLifecycle()
     val tagSuggestionState by viewModel.tagSuggestionState.collectAsStateWithLifecycle()
     val activeTimers by viewModel.activeTimers.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
@@ -370,6 +371,19 @@ private fun AuthenticatedChronoWorkspace(
 
     var showExportDialog by remember { mutableStateOf(false) }
     var showAiProviderSheet by remember { mutableStateOf(false) }
+    var navigateToSchedulesOnNextFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingFocusTagId) {
+        val targetTag = pendingFocusTagId
+        if (!targetTag.isNullOrBlank()) {
+            selectedTagId = targetTag
+            if (navigateToSchedulesOnNextFocus) {
+                currentTab = MainTab.SCHEDULES
+                navigateToSchedulesOnNextFocus = false
+            }
+            viewModel.consumePendingFocusTagId()
+        }
+    }
     var exportDialogTagId by remember { mutableStateOf<String?>(null) }
     var exportDialogTagName by remember { mutableStateOf<String?>(null) }
     var pendingExportOptions by remember { mutableStateOf(ExportOptions()) }
@@ -944,7 +958,13 @@ private fun AuthenticatedChronoWorkspace(
                 onTestConnection = viewModel::testAiProviderConnection,
                 onClearConnectionTest = viewModel::clearAiConnectionTest,
                 onBuildBridgePrompt = viewModel::buildExternalAiBridgePrompt,
-                onApplyExternalJson = viewModel::applyExternalAiJson,
+                onApplyExternalJson = { rawJson, onDone ->
+                    navigateToSchedulesOnNextFocus = true
+                    viewModel.applyExternalAiJson(rawJson) { ok, msg ->
+                        if (!ok) navigateToSchedulesOnNextFocus = false
+                        onDone(ok, msg)
+                    }
+                },
                 onShowNotice = viewModel::showNotice,
                 onDismiss = { showAiProviderSheet = false }
             )

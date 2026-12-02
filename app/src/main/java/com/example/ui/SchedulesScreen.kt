@@ -176,8 +176,16 @@ fun SchedulesScreen(
     }
     val onActiveColor = NamedColorPalette.onColorFor(activeSectionColor)
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    val filteredItems = remember(allSchedules, selectedTagId) {
-        allSchedules.filter { it.tagId == selectedTagId }
+    val filteredItems = remember(allSchedules, selectedTagId, activeTagObj) {
+        val activeNameNorm = activeTagObj?.name?.trim()?.lowercase(Locale.US)?.replace(Regex("[^a-z0-9]"), "").orEmpty()
+        allSchedules.filter { item ->
+            item.tagId == selectedTagId ||
+                (activeTagObj != null && (
+                    item.tagId.equals(activeTagObj.name.trim(), ignoreCase = true) ||
+                        (activeNameNorm.isNotEmpty() &&
+                            item.tagId.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "") == activeNameNorm)
+                    ))
+        }
     }
     val displayedItems = remember(filteredItems, searchQuery) {
         val query = searchQuery.trim()
