@@ -45,6 +45,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'title', 'notes', 'tagId', 'timeMinutes', 'durationMinutes',
                'enabled', 'autoAlarm', 'autoTimer', 'sortOrder', 'completedDate',
+               'permanent', 'expiresAtMillis', 'durationHours',
                'createdAt', 'updatedAt'
              ]) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
@@ -57,6 +58,9 @@ service cloud.firestore {
              data.autoTimer is bool &&
              data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000 &&
              (!('completedDate' in data) || (data.completedDate is string && data.completedDate.size() <= 16)) &&
+             (!('permanent' in data) || data.permanent is bool) &&
+             (!('expiresAtMillis' in data) || (data.expiresAtMillis is int && data.expiresAtMillis >= 0)) &&
+             (!('durationHours' in data) || (data.durationHours is int && data.durationHours >= 0 && data.durationHours <= 87600)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -188,6 +192,7 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'title', 'notes', 'tagId', 'timeMinutes', 'durationMinutes',
                              'enabled', 'autoAlarm', 'autoTimer', 'sortOrder', 'completedDate',
+                             'permanent', 'expiresAtMillis', 'durationHours',
                              'updatedAt'
                            ])
                          );

@@ -9,6 +9,8 @@ import com.example.data.AiActionInstruction
 import com.example.data.AiChatMessage
 import com.example.data.AiChatSession
 import com.example.data.AiCustomizerService
+import com.example.data.AiProviderConfig
+import com.example.data.AiProviderStore
 import com.example.data.AiTagSuggestion
 import com.example.data.AlarmItem
 import com.example.data.AppPreferences
@@ -63,10 +65,19 @@ sealed interface TagSuggestionUiState {
 class ChronoViewModel(
     private val repository: ChronoDataSource,
     private val aiService: AiCustomizerService,
+    private val aiProviderStore: AiProviderStore,
     private val alarmScheduler: AlarmScheduler,
     private val currentUserId: String,
     private val isCloudMode: Boolean = true
 ) : ViewModel() {
+
+    val aiProviderConfig: StateFlow<AiProviderConfig> = aiProviderStore.config
+
+    private val _aiConnectionTestStatus = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val aiConnectionTestStatus: StateFlow<Pair<Boolean, String>?> = _aiConnectionTestStatus.asStateFlow()
+
+    private val _isTestingAiConnection = MutableStateFlow(false)
+    val isTestingAiConnection: StateFlow<Boolean> = _isTestingAiConnection.asStateFlow()
 
     private fun <T> Flow<T>.toUiState(label: String): StateFlow<UiState<T>> =
         this.map<T, UiState<T>> { UiState.Success(it) }
@@ -232,7 +243,7 @@ class ChronoViewModel(
                         fromSchedule = true,
                         scheduleId = newId,
                         tagId = draft.tagId,
-                        repeatDaily = true
+                        repeatDaily = draft.permanent || draft.tempDurationHours >= 24L
                     ).onSuccess { alarmScheduler.scheduleAlarm(it) }
                 }
                 if (draft.enabled && prefs.autoTimerEnabled && draft.autoTimer) {
@@ -245,7 +256,8 @@ class ChronoViewModel(
                         groupName = BuiltInTags.displayName(draft.tagId, currentCustomTags())
                     )
                 }
-                postNotice("Added \"${draft.title}\"")
+                val suffix = if (draft.permanent) "" else " (${draft.tempDurationHours}h temporary)"
+                postNotice("Added \"${draft.title}\"$suffix")
             }.onFailure {
                 postNotice(it.localizedMessage ?: "Failed to add schedule item")
             }
@@ -270,7 +282,9 @@ class ChronoViewModel(
         durationMinutes: Long,
         enabled: Boolean,
         autoAlarm: Boolean,
-        autoTimer: Boolean
+        autoTimer: Boolean,
+        permanent: Boolean = true,
+        tempDurationHours: Long = 24L
     ) {
         viewModelScope.launch {
             repository.updateScheduleItem(
@@ -282,7 +296,9 @@ class ChronoViewModel(
                 durationMinutes = durationMinutes,
                 enabled = enabled,
                 autoAlarm = autoAlarm,
-                autoTimer = autoTimer
+                autoTimer = autoTimer,
+                permanent = permanent,
+                tempDurationHours = tempDurationHours
             ).onSuccess { postNotice("Updated \"$title\"") }
                 .onFailure { postNotice(it.localizedMessage ?: "Update failed") }
         }
@@ -853,6 +869,103 @@ class ChronoViewModel(
         }
     }
 
+    // --- AI PROVIDER CONFIGURATION & EXTERNAL AI BRIDGE ---
+
+    fun saveAiProviderConfig(config: AiProviderConfig) {
+        aiProviderStore.saveConfig(config)
+        _aiError.value = null
+        _aiConnectionTestStatus.value = null
+        postNotice("AI switched to ${config.activeDisplaySummary()}")
+    }
+
+    fun testAiProviderConnection(config: AiProviderConfig) {
+        if (_isTestingAiConnection.value) return
+        viewModelScope.launch {
+            _isTestingAiConnection.value = true
+            _aiConnectionTestStatus.value = null
+            try {
+                aiService.testConnection(config)
+                    .onSuccess { msg ->
+                        _aiConnectionTestStatus.value = true to msg
+                    }
+                    .onFailure { err ->
+                        _aiConnectionTestStatus.value = false to (err.localizedMessage ?: "Connection test failed.")
+                    }
+            } finally {
+                _isTestingAiConnection.value = false
+            }
+        }
+    }
+
+    fun clearAiConnectionTest() {
+        _aiConnectionTestStatus.value = null
+    }
+
+    fun buildExternalAiBridgePrompt(userRequest: String): String {
+        return aiService.buildExternalAiBridgePrompt(
+            userRequest = userRequest,
+            schedules = currentSchedules(),
+            customTags = currentCustomTags(),
+            alarms = currentAlarms(),
+            timers = currentTimers(),
+            preferences = preferencesState.value
+        )
+    }
+
+    fun applyExternalAiJson(rawInput: String, onDone: (Boolean, String) -> Unit) {
+        val parsedRes = aiService.parseExternalAiResponse(rawInput)
+        parsedRes.onFailure { err ->
+            val msg = err.localizedMessage ?: "Could not parse AI JSON response."
+            onDone(false, msg)
+            return
+        }
+        val parsed = parsedRes.getOrThrow()
+        viewModelScope.launch {
+            _aiLoading.value = true
+            _aiError.value = null
+            try {
+                var sessionId = _activeSessionId.value
+                var currentCount = activeMessagesState.value.size.toLong()
+                if (sessionId.isNullOrBlank()) {
+                    val createRes = repository.createAiSession(
+                        title = "External AI Customizer",
+                        firstPreview = parsed.reply.take(80)
+                    )
+                    sessionId = createRes.getOrNull()
+                    if (!sessionId.isNullOrBlank()) {
+                        _activeSessionId.value = sessionId
+                        currentCount = 0L
+                    }
+                }
+                val appliedNotes = executeAiActions(parsed.actions)
+                val summary = appliedNotes.joinToString(" • ")
+                if (!sessionId.isNullOrBlank()) {
+                    repository.appendAiMessage(
+                        sessionId = sessionId,
+                        role = "model",
+                        text = parsed.reply,
+                        appliedActions = summary,
+                        newMessageCount = currentCount + 1L
+                    )
+                }
+                val message = if (appliedNotes.isNotEmpty()) {
+                    "Applied ${appliedNotes.size} change(s) from External AI"
+                } else {
+                    "Loaded response from External AI (no app changes requested)"
+                }
+                postNotice(message)
+                onDone(true, message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "Failed to apply External AI changes."
+                onDone(false, msg)
+            } finally {
+                _aiLoading.value = false
+            }
+        }
+    }
+
     // --- AI CUSTOMIZER & CHAT HISTORY ---
 
     fun startNewAiChat() {
@@ -962,6 +1075,7 @@ class ChronoViewModel(
             recentHistory = activeMessagesState.value,
             schedules = currentSchedules(),
             customTags = currentCustomTags(),
+            alarms = currentAlarms(),
             timers = currentTimers(),
             preferences = preferencesState.value
         )
@@ -978,7 +1092,7 @@ class ChronoViewModel(
                 newMessageCount = currentMessageCount + 1L
             )
             if (appliedNotes.isNotEmpty()) {
-                postNotice("AI applied ${appliedNotes.size} app change(s)")
+                postNotice("${parsed.providerUsed} applied ${appliedNotes.size} app change(s)")
             }
         }.onFailure { err ->
             _lastFailedAiPrompt.value = sessionId to promptText
@@ -988,8 +1102,10 @@ class ChronoViewModel(
 
     private suspend fun executeAiActions(actions: List<AiActionInstruction>): List<String> {
         val summary = mutableListOf<String>()
-        val schedules = currentSchedules()
-        val tags = currentCustomTags()
+        val schedules = currentSchedules().toMutableList()
+        val tags = currentCustomTags().toMutableList()
+        val alarms = currentAlarms().toMutableList()
+        val timers = currentTimers().toMutableList()
         var nextOrder = (schedules.maxOfOrNull { it.sortOrder } ?: -1L) + 1L
 
         for (action in actions) {
@@ -1000,21 +1116,37 @@ class ChronoViewModel(
                         val resolvedTagId = resolveTagIdFromAi(action.tagId, tags)
                         val timeMin = if (action.timeMinutes in 0L..1439L) action.timeMinutes else 540L
                         val durMin = if (action.durationMinutes in 1L..1440L) action.durationMinutes else 45L
-                        val res = repository.addScheduleItem(
-                            ScheduleDraft(
-                                title = title,
-                                notes = action.notes,
-                                tagId = resolvedTagId,
-                                timeMinutes = timeMin,
-                                durationMinutes = durMin,
-                                enabled = action.enabled ?: true,
-                                autoAlarm = true,
-                                autoTimer = false
-                            ),
-                            nextOrder++
+                        val isPerm = action.permanent ?: true
+                        val tempHours = if (action.durationHours in 1L..87600L) action.durationHours else 24L
+                        val draft = ScheduleDraft(
+                            title = title,
+                            notes = action.notes,
+                            tagId = resolvedTagId,
+                            timeMinutes = timeMin,
+                            durationMinutes = durMin,
+                            enabled = action.enabled ?: true,
+                            autoAlarm = true,
+                            autoTimer = false,
+                            permanent = isPerm,
+                            tempDurationHours = tempHours
                         )
-                        if (res.isSuccess) {
-                            summary.add("Added $title at ${formatTime12h(timeMin)}")
+                        val res = repository.addScheduleItem(draft, nextOrder++)
+                        res.onSuccess { newId ->
+                            schedules.add(
+                                ScheduleItem(
+                                    id = newId,
+                                    title = title,
+                                    notes = action.notes,
+                                    tagId = resolvedTagId,
+                                    timeMinutes = timeMin,
+                                    durationMinutes = durMin,
+                                    enabled = draft.enabled,
+                                    permanent = isPerm,
+                                    durationHours = if (isPerm) 0L else tempHours
+                                )
+                            )
+                            val tempNote = if (isPerm) "" else " (${tempHours}h temp)"
+                            summary.add("Added $title at ${formatTime12h(timeMin)}$tempNote")
                         }
                     }
                 }
@@ -1027,6 +1159,10 @@ class ChronoViewModel(
                         action.tagId.isNotBlank() && it.tagId.equals(resolveTagIdFromAi(action.tagId, tags), ignoreCase = true)
                     }
                     if (target != null) {
+                        val completedDateUpdate = action.completedToday?.let { done ->
+                            if (done) todayDateKey() else ""
+                        }
+                        val tempHoursUpdate = action.durationHours.takeIf { it in 1L..87600L }
                         val res = repository.updateScheduleItem(
                             scheduleId = target.id,
                             title = action.title.takeIf { it.isNotBlank() && it != action.matchTitle },
@@ -1034,7 +1170,10 @@ class ChronoViewModel(
                             tagId = action.tagId.takeIf { it.isNotBlank() }?.let { resolveTagIdFromAi(it, tags) },
                             timeMinutes = action.timeMinutes.takeIf { it in 0L..1439L },
                             durationMinutes = action.durationMinutes.takeIf { it in 1L..1440L },
-                            enabled = action.enabled
+                            enabled = action.enabled,
+                            completedDate = completedDateUpdate,
+                            permanent = action.permanent,
+                            tempDurationHours = tempHoursUpdate
                         )
                         if (res.isSuccess) {
                             val timeNote = if (action.timeMinutes in 0L..1439L) " -> ${formatTime12h(action.timeMinutes)}" else ""
@@ -1049,7 +1188,18 @@ class ChronoViewModel(
                         query.isNotEmpty() && it.title.contains(query, ignoreCase = true)
                     }
                     if (target != null && repository.deleteScheduleItem(target.id).isSuccess) {
+                        schedules.removeAll { it.id == target.id }
                         summary.add("Deleted ${target.title}")
+                    }
+                }
+
+                "DELETE_ALL_SCHEDULES_IN_TAG" -> {
+                    val resolvedTagId = resolveTagIdFromAi(action.tagId.ifBlank { action.matchTitle }, tags)
+                    val matching = schedules.filter { it.tagId == resolvedTagId }
+                    if (matching.isNotEmpty() && repository.deleteAllSchedulesInTag(matching).isSuccess) {
+                        val tagName = BuiltInTags.displayName(resolvedTagId, tags)
+                        schedules.removeAll { it.tagId == resolvedTagId }
+                        summary.add("Cleared ${matching.size} item(s) in $tagName")
                     }
                 }
 
@@ -1073,14 +1223,83 @@ class ChronoViewModel(
                     }
                 }
 
+                "SET_THEME" -> {
+                    val dark = action.darkTheme
+                    if (dark != null && repository.updatePreferencesFields(mapOf("darkTheme" to dark)).isSuccess) {
+                        summary.add(if (dark) "Switched to Dark Mode" else "Switched to Light Mode")
+                    }
+                }
+
                 "ADD_ALARM" -> {
                     val label = action.title.ifBlank { "AI Alarm" }
                     val timeMin = if (action.timeMinutes in 0L..1439L) action.timeMinutes else 480L
-                    repository.addAlarm(label = label, timeMinutes = timeMin, enabled = true)
-                        .onSuccess { alarm ->
-                            alarmScheduler.scheduleAlarm(alarm)
-                            summary.add("Alarm $label at ${formatTime12h(timeMin)}")
+                    val enabled = action.enabled ?: true
+                    val repeatDaily = action.repeatDaily ?: true
+                    repository.addAlarm(
+                        label = label,
+                        timeMinutes = timeMin,
+                        enabled = enabled,
+                        repeatDaily = repeatDaily
+                    ).onSuccess { alarm ->
+                        alarms.add(alarm)
+                        if (enabled) alarmScheduler.scheduleAlarm(alarm)
+                        summary.add("Alarm $label at ${formatTime12h(timeMin)}")
+                    }
+                }
+
+                "UPDATE_ALARM" -> {
+                    val query = action.matchTitle.ifBlank { action.title }.trim()
+                    val target = alarms.firstOrNull {
+                        query.isNotEmpty() && it.label.contains(query, ignoreCase = true)
+                    }
+                    if (target != null) {
+                        val newEnabled = action.enabled ?: target.enabled
+                        val newTime = action.timeMinutes.takeIf { it in 0L..1439L } ?: target.timeMinutes
+                        val newRepeat = action.repeatDaily ?: target.repeatDaily
+                        val newLabel = action.title.takeIf { it.isNotBlank() && it != action.matchTitle } ?: target.label
+                        val res = repository.updateAlarm(
+                            alarmId = target.id,
+                            enabled = action.enabled,
+                            repeatDaily = action.repeatDaily,
+                            timeMinutes = action.timeMinutes.takeIf { it in 0L..1439L },
+                            label = action.title.takeIf { it.isNotBlank() && it != action.matchTitle }
+                        )
+                        if (res.isSuccess) {
+                            val updatedAlarm = target.copy(
+                                label = newLabel,
+                                timeMinutes = newTime,
+                                enabled = newEnabled,
+                                repeatDaily = newRepeat
+                            )
+                            if (newEnabled) alarmScheduler.scheduleAlarm(updatedAlarm)
+                            else alarmScheduler.cancelAlarm(target.id)
+                            summary.add("Updated alarm $newLabel")
                         }
+                    }
+                }
+
+                "DELETE_ALARM" -> {
+                    val query = action.matchTitle.ifBlank { action.title }.trim()
+                    if (query.equals("ALL", ignoreCase = true)) {
+                        if (alarms.isNotEmpty()) {
+                            alarms.forEach { alarmScheduler.cancelAlarm(it.id) }
+                            if (repository.deleteAllAlarms(alarms.toList()).isSuccess) {
+                                summary.add("Deleted all ${alarms.size} alarm(s)")
+                                alarms.clear()
+                            }
+                        }
+                    } else {
+                        val target = alarms.firstOrNull {
+                            query.isNotEmpty() && it.label.contains(query, ignoreCase = true)
+                        }
+                        if (target != null) {
+                            alarmScheduler.cancelAlarm(target.id)
+                            if (repository.deleteAlarm(target.id).isSuccess) {
+                                alarms.removeAll { it.id == target.id }
+                                summary.add("Deleted alarm ${target.label}")
+                            }
+                        }
+                    }
                 }
 
                 "ADD_TIMER" -> {
@@ -1090,14 +1309,25 @@ class ChronoViewModel(
                         action.durationMinutes in 1L..1440L -> action.durationMinutes * 60L
                         else -> 1500L
                     }
-                    if (repository.addTimer(
-                            label = label,
-                            durationSeconds = secs,
-                            selectedForBatch = true,
-                            groupName = action.groupName
-                        ).isSuccess
-                    ) {
+                    repository.addTimer(
+                        label = label,
+                        durationSeconds = secs,
+                        selectedForBatch = true,
+                        groupName = action.groupName
+                    ).onSuccess { newId ->
+                        timers.add(TimerItem(id = newId, label = label, durationSeconds = secs, groupName = action.groupName))
                         summary.add("Timer $label (${formatDurationCompact(secs)})")
+                    }
+                }
+
+                "DELETE_TIMER" -> {
+                    val query = action.matchTitle.ifBlank { action.title }.trim()
+                    val target = timers.firstOrNull {
+                        query.isNotEmpty() && it.label.contains(query, ignoreCase = true)
+                    }
+                    if (target != null && repository.deleteTimer(target.id).isSuccess) {
+                        timers.removeAll { it.id == target.id }
+                        summary.add("Deleted timer ${target.label}")
                     }
                 }
 
@@ -1106,17 +1336,39 @@ class ChronoViewModel(
                     if (tagName.isNotEmpty()) {
                         val resolved = NamedColorPalette.resolve(action.colorName.ifBlank { "Magenta" })
                         val order = (tags.maxOfOrNull { it.sortOrder } ?: 2L) + 1L
-                        if (repository.addCustomTag(
-                                name = tagName,
-                                colorName = resolved.canonicalName,
-                                permanent = action.permanent,
-                                durationHours = action.durationHours.coerceIn(1L, 87600L),
-                                sortOrder = order
-                            ).isSuccess
-                        ) {
-                            val type = if (action.permanent) "Permanent" else "${action.durationHours}h"
+                        val isPerm = action.permanent ?: true
+                        val durHours = if (action.durationHours in 1L..87600L) action.durationHours else 24L
+                        repository.addCustomTag(
+                            name = tagName,
+                            colorName = resolved.canonicalName,
+                            permanent = isPerm,
+                            durationHours = durHours,
+                            sortOrder = order
+                        ).onSuccess { newId ->
+                            tags.add(
+                                CustomTag(
+                                    id = newId,
+                                    name = tagName,
+                                    colorName = resolved.canonicalName,
+                                    permanent = isPerm,
+                                    durationHours = durHours,
+                                    sortOrder = order
+                                )
+                            )
+                            val type = if (isPerm) "Permanent" else "${durHours}h"
                             summary.add("Created $type tag $tagName")
                         }
+                    }
+                }
+
+                "DELETE_TAG" -> {
+                    val query = action.matchTitle.ifBlank { action.title }.trim()
+                    val target = tags.firstOrNull {
+                        query.isNotEmpty() && (it.name.contains(query, ignoreCase = true) || it.id.equals(query, ignoreCase = true))
+                    }
+                    if (target != null && repository.deleteCustomTag(target.id).isSuccess) {
+                        tags.removeAll { it.id == target.id }
+                        summary.add("Deleted tag ${target.name}")
                     }
                 }
 
@@ -1127,8 +1379,59 @@ class ChronoViewModel(
                         updates["autoAlarmLeadMinutes"] = action.autoAlarmLeadMinutes
                     }
                     action.autoTimerEnabled?.let { updates["autoTimerEnabled"] = it }
+                    action.earlyAlertEnabled?.let { updates["earlyAlertEnabled"] = it }
+                    action.darkTheme?.let { updates["darkTheme"] = it }
                     if (updates.isNotEmpty() && repository.updatePreferencesFields(updates).isSuccess) {
-                        summary.add("Updated automation settings")
+                        summary.add("Updated app automation settings")
+                    }
+                }
+
+                "SYNC_ALARMS_FROM_SCHEDULES" -> {
+                    val prefs = preferencesState.value
+                    val existingScheduleIds = alarms.mapNotNull { it.scheduleId.takeIf(String::isNotBlank) }.toSet()
+                    val candidates = schedules.filter { it.enabled && it.id !in existingScheduleIds }
+                    var createdCount = 0
+                    candidates.forEach { item ->
+                        val triggerMin = (item.timeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
+                        repository.addAlarm(
+                            label = item.title,
+                            timeMinutes = triggerMin,
+                            enabled = true,
+                            fromSchedule = true,
+                            scheduleId = item.id,
+                            tagId = item.tagId,
+                            repeatDaily = item.permanent || item.durationHours >= 24L
+                        ).onSuccess { alarm ->
+                            alarms.add(alarm)
+                            alarmScheduler.scheduleAlarm(alarm)
+                            createdCount++
+                        }
+                    }
+                    if (createdCount > 0) {
+                        summary.add("Synced $createdCount schedule alarm(s)")
+                    }
+                }
+
+                "SYNC_TIMERS_FROM_SCHEDULES" -> {
+                    val existingScheduleIds = timers.mapNotNull { it.scheduleId.takeIf(String::isNotBlank) }.toSet()
+                    val candidates = schedules.filter { it.enabled && it.id !in existingScheduleIds }
+                    var createdCount = 0
+                    candidates.forEach { item ->
+                        val secs = (item.durationMinutes * 60L).coerceIn(1L, 86400L)
+                        repository.addTimer(
+                            label = item.title,
+                            durationSeconds = secs,
+                            selectedForBatch = true,
+                            fromSchedule = true,
+                            scheduleId = item.id,
+                            groupName = BuiltInTags.displayName(item.tagId, tags)
+                        ).onSuccess { newId ->
+                            timers.add(TimerItem(id = newId, label = item.title, durationSeconds = secs, scheduleId = item.id))
+                            createdCount++
+                        }
+                    }
+                    if (createdCount > 0) {
+                        summary.add("Synced $createdCount schedule timer(s)")
                     }
                 }
             }

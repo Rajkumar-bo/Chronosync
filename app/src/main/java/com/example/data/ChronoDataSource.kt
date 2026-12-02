@@ -28,7 +28,10 @@ interface ChronoDataSource {
         autoAlarm: Boolean? = null,
         autoTimer: Boolean? = null,
         sortOrder: Long? = null,
-        completedDate: String? = null
+        completedDate: String? = null,
+        permanent: Boolean? = null,
+        tempDurationHours: Long? = null,
+        expiresAtMillis: Long? = null
     ): Result<Unit>
     suspend fun swapScheduleOrder(first: ScheduleItem, second: ScheduleItem): Result<Unit>
     suspend fun deleteScheduleItem(scheduleId: String): Result<Unit>

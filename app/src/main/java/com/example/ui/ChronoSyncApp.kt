@@ -7,24 +7,44 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -33,6 +53,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -45,8 +66,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -60,6 +86,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.alarm.AlarmScheduler
 import com.example.data.AiCustomizerService
+import com.example.data.AiProviderStore
 import com.example.data.BuiltInTags
 import com.example.data.ChronoRepository
 import com.example.data.GuestModeCache
@@ -71,6 +98,7 @@ import com.example.export.ExportFormat
 import com.example.export.ExportOptions
 import com.example.export.ExportSnapshot
 import com.example.export.ImportedScheduleBundle
+import com.example.firebase.GoogleSignInClient
 import com.example.firebase.onGoogleSignInClicked
 import com.example.firebase.safeFirebaseAuth
 import com.example.firebase.signOutFromGoogle
@@ -96,7 +124,9 @@ private enum class MainTab(
 }
 
 @Composable
-fun ChronoSyncRootApp() {
+fun ChronoSyncRootApp(
+    signInClient: GoogleSignInClient? = null
+) {
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
     var cachedDarkTheme by remember {
@@ -128,6 +158,7 @@ fun ChronoSyncRootApp() {
             // Key composition & ViewModel by uid so switching accounts tears down listeners cleanly
             key("cloud_${user.uid}") {
                 AuthenticatedChronoWorkspace(
+                    signInClient = signInClient,
                     sessionKey = "cloud_${user.uid}",
                     currentUserId = user.uid,
                     isGuestMode = false,
@@ -147,6 +178,7 @@ fun ChronoSyncRootApp() {
         isGuestMode -> {
             key("local_guest") {
                 AuthenticatedChronoWorkspace(
+                    signInClient = signInClient,
                     sessionKey = "local_guest",
                     currentUserId = "local_guest",
                     isGuestMode = true,
@@ -173,6 +205,7 @@ fun ChronoSyncRootApp() {
         else -> {
             ChronoSyncTheme(darkTheme = cachedDarkTheme) {
                 AuthScreen(
+                    signInClient = signInClient,
                     darkTheme = cachedDarkTheme,
                     onToggleTheme = { dark ->
                         cachedDarkTheme = dark
@@ -195,6 +228,7 @@ fun ChronoSyncRootApp() {
 
 @Composable
 private fun AuthenticatedChronoWorkspace(
+    signInClient: GoogleSignInClient? = null,
     sessionKey: String,
     currentUserId: String,
     isGuestMode: Boolean,
@@ -207,7 +241,7 @@ private fun AuthenticatedChronoWorkspace(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val fallbackCredentialManager = remember(context) { CredentialManager.create(context) }
     var isSigningInFromSettings by remember { mutableStateOf(false) }
 
     val viewModel: ChronoViewModel = viewModel(
@@ -223,9 +257,11 @@ private fun AuthenticatedChronoWorkspace(
                     val databaseId = app.getString(R.string.firestore_database_id)
                     ChronoRepository(FirebaseFirestore.getInstance(databaseId))
                 }
+                val aiProviderStore = AiProviderStore(app.applicationContext)
                 ChronoViewModel(
                     repository = dataSource,
-                    aiService = AiCustomizerService(),
+                    aiService = AiCustomizerService(aiProviderStore),
+                    aiProviderStore = aiProviderStore,
                     alarmScheduler = AlarmScheduler(app.applicationContext),
                     currentUserId = currentUserId,
                     isCloudMode = !isGuestMode
@@ -245,6 +281,9 @@ private fun AuthenticatedChronoWorkspace(
     val aiLoading by viewModel.aiLoading.collectAsStateWithLifecycle()
     val aiError by viewModel.aiError.collectAsStateWithLifecycle()
     val canRetryAiPrompt by viewModel.canRetryAiPrompt.collectAsStateWithLifecycle()
+    val aiProviderConfig by viewModel.aiProviderConfig.collectAsStateWithLifecycle()
+    val aiConnectionTestStatus by viewModel.aiConnectionTestStatus.collectAsStateWithLifecycle()
+    val isTestingAiConnection by viewModel.isTestingAiConnection.collectAsStateWithLifecycle()
     val tagSuggestionState by viewModel.tagSuggestionState.collectAsStateWithLifecycle()
     val activeTimers by viewModel.activeTimers.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
@@ -253,6 +292,19 @@ private fun AuthenticatedChronoWorkspace(
     var currentTab by rememberSaveable { mutableStateOf(MainTab.SCHEDULES) }
     var selectedTagId by rememberSaveable { mutableStateOf(BuiltInTags.COLLEGE) }
     var clockSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var bottomBarExpanded by rememberSaveable { mutableStateOf(false) }
+    val haptics = rememberChronoHaptics()
+
+    val bottomBarNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -12f && bottomBarExpanded) {
+                    bottomBarExpanded = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     // BackHandler for non-root custom state tabs
     BackHandler(enabled = currentTab != MainTab.SCHEDULES) {
@@ -317,6 +369,7 @@ private fun AuthenticatedChronoWorkspace(
     }
 
     var showExportDialog by remember { mutableStateOf(false) }
+    var showAiProviderSheet by remember { mutableStateOf(false) }
     var exportDialogTagId by remember { mutableStateOf<String?>(null) }
     var exportDialogTagName by remember { mutableStateOf<String?>(null) }
     var pendingExportOptions by remember { mutableStateOf(ExportOptions()) }
@@ -515,26 +568,135 @@ private fun AuthenticatedChronoWorkspace(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
                     if (!useNavigationRail) {
-                        NavigationBar {
-                            MainTab.entries.forEach { tab ->
-                                val isSelected = currentTab == tab
-                                NavigationBarItem(
-                                    selected = isSelected,
-                                    onClick = { currentTab = tab },
-                                    modifier = Modifier.testTag(tab.testTagName),
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.label
-                                        )
-                                    },
-                                    label = { Text(tab.label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = currentAccent,
-                                        selectedTextColor = currentAccent,
-                                        indicatorColor = currentAccent.copy(alpha = 0.16f)
+                        AnimatedContent(
+                            targetState = bottomBarExpanded,
+                            transitionSpec = {
+                                (fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 })
+                                    .togetherWith(
+                                        fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 }
                                     )
-                                )
+                                    .using(SizeTransform(clip = false))
+                            },
+                            label = "bottom_bar_visibility"
+                        ) { expanded ->
+                            if (expanded) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    // Compact hide handle above NavigationBar
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Surface(
+                                            onClick = {
+                                                haptics.tick()
+                                                bottomBarExpanded = false
+                                            },
+                                            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainer,
+                                            tonalElevation = 3.dp,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("hide_bottom_bar_button")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                                    contentDescription = "Hide navigation bar",
+                                                    tint = currentAccent,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Hide Menu",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    NavigationBar {
+                                        MainTab.entries.forEach { tab ->
+                                            val isSelected = currentTab == tab
+                                            NavigationBarItem(
+                                                selected = isSelected,
+                                                onClick = {
+                                                    haptics.tick()
+                                                    currentTab = tab
+                                                    bottomBarExpanded = false
+                                                },
+                                                modifier = Modifier.testTag(tab.testTagName),
+                                                icon = {
+                                                    Icon(
+                                                        imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                                        contentDescription = tab.label
+                                                    )
+                                                },
+                                                label = { Text(tab.label) },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = currentAccent,
+                                                    selectedTextColor = currentAccent,
+                                                    indicatorColor = currentAccent.copy(alpha = 0.16f)
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                // Show-on-tap compact floating pill for NavigationBar
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .navigationBarsPadding()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        onClick = {
+                                            haptics.tick()
+                                            bottomBarExpanded = true
+                                        },
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        tonalElevation = 4.dp,
+                                        shadowElevation = 3.dp,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("show_bottom_bar_pill")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = currentTab.selectedIcon,
+                                                contentDescription = null,
+                                                tint = currentAccent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = currentTab.label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                imageVector = Icons.Filled.KeyboardArrowUp,
+                                                contentDescription = "Show navigation bar",
+                                                tint = currentAccent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -544,6 +706,7 @@ private fun AuthenticatedChronoWorkspace(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .nestedScroll(bottomBarNestedScroll)
                 ) {
                     if (useNavigationRail) {
                         NavigationRail {
@@ -602,7 +765,8 @@ private fun AuthenticatedChronoWorkspace(
                                 onClearAiTagSuggestion = viewModel::clearAiTagSuggestion,
                                 onCreateSuggestedCustomTag = viewModel::createSuggestedCustomTag,
                                 darkTheme = activeDarkTheme,
-                                onToggleTheme = handleToggleTheme
+                                onToggleTheme = handleToggleTheme,
+                                onScrollDownHideBars = { bottomBarExpanded = false }
                             )
 
                             MainTab.CLOCK -> ClockScreen(
@@ -669,6 +833,8 @@ private fun AuthenticatedChronoWorkspace(
                                 isLoading = aiLoading,
                                 errorMessage = aiError,
                                 canRetry = canRetryAiPrompt,
+                                aiProviderConfig = aiProviderConfig,
+                                onOpenAiProviderSetup = { showAiProviderSheet = true },
                                 onNewChat = viewModel::startNewAiChat,
                                 onSelectSession = viewModel::selectAiSession,
                                 onDeleteSession = viewModel::deleteAiSession,
@@ -696,29 +862,50 @@ private fun AuthenticatedChronoWorkspace(
                                 onSyncNow = viewModel::syncCloudBackupNow,
                                 onSignInWithGoogle = {
                                     isSigningInFromSettings = true
-                                    onGoogleSignInClicked(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        onAuthSuccess = {
-                                            isSigningInFromSettings = false
-                                            onCloudSignInSuccess()
-                                        },
-                                        onAuthError = { msg ->
-                                            isSigningInFromSettings = false
-                                            viewModel.showNotice(msg)
-                                        },
-                                        scope = scope,
-                                        onAuthCancelled = {
-                                            isSigningInFromSettings = false
-                                        }
-                                    )
+                                    if (signInClient != null) {
+                                        signInClient.signInWithGoogle(
+                                            scope = scope,
+                                            onAuthSuccess = {
+                                                isSigningInFromSettings = false
+                                                onCloudSignInSuccess()
+                                            },
+                                            onAuthError = { msg ->
+                                                isSigningInFromSettings = false
+                                                viewModel.showNotice(msg)
+                                            },
+                                            onAuthCancelled = {
+                                                isSigningInFromSettings = false
+                                            }
+                                        )
+                                    } else {
+                                        onGoogleSignInClicked(
+                                            context = context,
+                                            credentialManager = fallbackCredentialManager,
+                                            onAuthSuccess = {
+                                                isSigningInFromSettings = false
+                                                onCloudSignInSuccess()
+                                            },
+                                            onAuthError = { msg ->
+                                                isSigningInFromSettings = false
+                                                viewModel.showNotice(msg)
+                                            },
+                                            scope = scope,
+                                            onAuthCancelled = {
+                                                isSigningInFromSettings = false
+                                            }
+                                        )
+                                    }
                                 },
                                 onExitGuestMode = onExitGuestMode,
                                 onSignOut = {
-                                    signOutFromGoogle(
-                                        credentialManager = credentialManager,
-                                        scope = scope
-                                    )
+                                    if (signInClient != null) {
+                                        signInClient.signOut(scope = scope)
+                                    } else {
+                                        signOutFromGoogle(
+                                            credentialManager = fallbackCredentialManager,
+                                            scope = scope
+                                        )
+                                    }
                                 },
                                 exportSummaryText = "${exportSnapshot.schedules.size} events • " +
                                     "${exportSnapshot.alarms.size + exportSnapshot.timers.size} alarms/timers • " +
@@ -737,12 +924,30 @@ private fun AuthenticatedChronoWorkspace(
                                     exportDialogTagId = null
                                     exportDialogTagName = null
                                     showExportDialog = true
-                                }
+                                },
+                                aiProviderSummary = aiProviderConfig.activeDisplaySummary(),
+                                onOpenAiProviderSetup = { showAiProviderSheet = true }
                             )
                         }
                     }
                 }
             }
+        }
+
+        if (showAiProviderSheet) {
+            AiProviderSetupSheet(
+                currentConfig = aiProviderConfig,
+                accentColor = sectionColorScheme.ai,
+                isTestingConnection = isTestingAiConnection,
+                connectionTestStatus = aiConnectionTestStatus,
+                onSaveConfig = viewModel::saveAiProviderConfig,
+                onTestConnection = viewModel::testAiProviderConnection,
+                onClearConnectionTest = viewModel::clearAiConnectionTest,
+                onBuildBridgePrompt = viewModel::buildExternalAiBridgePrompt,
+                onApplyExternalJson = viewModel::applyExternalAiJson,
+                onShowNotice = viewModel::showNotice,
+                onDismiss = { showAiProviderSheet = false }
+            )
         }
 
         if (showExportDialog) {

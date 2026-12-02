@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -75,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AiChatMessage
 import com.example.data.AiChatSession
+import com.example.data.AiProviderConfig
 import com.example.data.UiState
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSectionColors
@@ -89,6 +92,8 @@ fun AiCustomizerScreen(
     isLoading: Boolean,
     errorMessage: String?,
     canRetry: Boolean = false,
+    aiProviderConfig: AiProviderConfig = AiProviderConfig(),
+    onOpenAiProviderSetup: () -> Unit = {},
     onNewChat: () -> Unit,
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
@@ -208,6 +213,84 @@ fun AiCustomizerScreen(
             }
         }
 
+        // Active AI Engine Switcher & Connect-Any-AI Bar
+        Surface(
+            onClick = {
+                haptics.tick()
+                onOpenAiProviderSetup()
+            },
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp)
+                .heightIn(min = 48.dp)
+                .border(1.dp, aiAccent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                .testTag("open_ai_provider_sheet_button")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF10B981))
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Active AI: ${aiProviderConfig.activeDisplaySummary()}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Tap to add Gemini API key, switch to OpenAI/Claude/Groq/Custom, or use any AI app",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = aiAccent.copy(alpha = 0.16f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = "Configure AI provider",
+                            tint = aiAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Connect AI",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = aiAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
         // Quick customization suggestion pills when starting a chat
         if (messages.isEmpty()) {
             val suggestions = listOf(
@@ -262,13 +345,13 @@ fun AiCustomizerScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Ask AI to Customize Anything", style = MaterialTheme.typography.titleMedium, color = aiAccent)
+                            Text("Ask Any AI to Customize Everything", style = MaterialTheme.typography.titleMedium, color = aiAccent)
                             Text(
-                                text = "• Change schedule times or add new College / Vacation / Call List items\n" +
-                                    "• Recolor any section by name (e.g. \"Set Alarms to Gold\")\n" +
-                                    "• Create custom permanent or temporary time-limited tags\n" +
-                                    "• Build multi-timers or enable auto-alarms\n" +
-                                    "• Tap Copy on any message to copy whole text, keywords, or exact letters!",
+                                text = "• Add, edit, complete, or clear schedules (permanent or temporary with time limits)\n" +
+                                    "• Switch Dark / Light mode or recolor any section by name (e.g. \"Set Alarms to Gold\")\n" +
+                                    "• Add, edit, delete, or auto-sync Alarms & 1-click Multi-Timers\n" +
+                                    "• Create or remove custom permanent / temporary tags & automation rules\n" +
+                                    "• Tap \"Connect AI\" above to use Built-in Gemini, your own API key (Gemini, OpenAI, Claude, Groq, OpenRouter, Custom), or paste from any AI app!",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -393,32 +476,51 @@ fun AiCustomizerScreen(
             if (errorMessage != null) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = errorMessage,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.weight(1f)
+                                color = MaterialTheme.colorScheme.error
                             )
-                            if (canRetry && !isLoading) {
-                                OutlinedButton(
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
                                     onClick = {
-                                        haptics.confirm()
-                                        onRetryLastPrompt()
+                                        haptics.tick()
+                                        onOpenAiProviderSetup()
                                     },
-                                    modifier = Modifier.testTag("retry_ai_prompt_button")
+                                    colors = ButtonDefaults.buttonColors(containerColor = aiAccent),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("error_open_ai_provider_button")
                                 ) {
-                                    Text("Retry")
+                                    Text("Connect AI / Key", color = onAiAccent)
+                                }
+                                if (canRetry && !isLoading) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            haptics.confirm()
+                                            onRetryLastPrompt()
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("retry_ai_prompt_button")
+                                    ) {
+                                        Text("Retry")
+                                    }
                                 }
                             }
                         }

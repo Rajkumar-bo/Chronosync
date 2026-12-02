@@ -142,14 +142,37 @@ test("Schedules: owner CRUD, partial update, reorder, and negative security boun
   await assertFails(bobDb.collection(`users/${ALICE_UID}/schedules`).get());
   await assertFails(bobDb.doc(`users/${ALICE_UID}/schedules/sched_1`).get());
 
-  // Partial update (time, enabled, sortOrder, completedDate) succeeds
+  // Partial update (time, enabled, sortOrder, completedDate, permanent/temporary) succeeds
   await assertSucceeds(
     aliceDb.doc(`users/${ALICE_UID}/schedules/sched_1`).update({
       timeMinutes: 600,
       enabled: false,
       sortOrder: 2,
       completedDate: "2026-11-28",
+      permanent: false,
+      durationHours: 24,
+      expiresAtMillis: Date.now() + 86400000,
       updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid temporary schedule fields
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/schedules/sched_1`).update({
+      permanent: "yes",
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/schedules/sched_1`).update({
+      durationHours: 999999,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/schedules/sched_1`).update({
+      expiresAtMillis: -5,
+      updatedAt: new Date(Date.now() - 900),
     })
   );
 

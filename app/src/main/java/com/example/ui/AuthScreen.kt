@@ -59,11 +59,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.firebase.GoogleSignInClient
 import com.example.firebase.attemptAutoSignIn
 import com.example.firebase.onGoogleSignInClicked
 
 @Composable
 fun AuthScreen(
+    signInClient: GoogleSignInClient? = null,
     darkTheme: Boolean,
     onToggleTheme: (Boolean) -> Unit,
     onAuthSuccess: () -> Unit,
@@ -72,25 +74,38 @@ fun AuthScreen(
     val context = LocalContext.current
     val haptics = rememberChronoHaptics()
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val fallbackCredentialManager = remember(context) { CredentialManager.create(context) }
 
     var isLoading by remember { mutableStateOf(false) }
     var isAutoChecking by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isAutoChecking = false
-                onAuthSuccess()
-            },
-            onUnauthenticated = {
-                isAutoChecking = false
-            },
-            scope = scope
-        )
+    LaunchedEffect(signInClient) {
+        if (signInClient != null) {
+            signInClient.attemptAutoSignIn(
+                scope = scope,
+                onAuthSuccess = {
+                    isAutoChecking = false
+                    onAuthSuccess()
+                },
+                onUnauthenticated = {
+                    isAutoChecking = false
+                }
+            )
+        } else {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = fallbackCredentialManager,
+                onAuthSuccess = {
+                    isAutoChecking = false
+                    onAuthSuccess()
+                },
+                onUnauthenticated = {
+                    isAutoChecking = false
+                },
+                scope = scope
+            )
+        }
     }
 
     val colorScheme = MaterialTheme.colorScheme
@@ -279,22 +294,39 @@ fun AuthScreen(
                             haptics.confirm()
                             errorMessage = null
                             isLoading = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isLoading = false
-                                    onAuthSuccess()
-                                },
-                                onAuthError = { msg ->
-                                    isLoading = false
-                                    errorMessage = msg
-                                },
-                                scope = scope,
-                                onAuthCancelled = {
-                                    isLoading = false
-                                }
-                            )
+                            if (signInClient != null) {
+                                signInClient.signInWithGoogle(
+                                    scope = scope,
+                                    onAuthSuccess = {
+                                        isLoading = false
+                                        onAuthSuccess()
+                                    },
+                                    onAuthError = { msg ->
+                                        isLoading = false
+                                        errorMessage = msg
+                                    },
+                                    onAuthCancelled = {
+                                        isLoading = false
+                                    }
+                                )
+                            } else {
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = fallbackCredentialManager,
+                                    onAuthSuccess = {
+                                        isLoading = false
+                                        onAuthSuccess()
+                                    },
+                                    onAuthError = { msg ->
+                                        isLoading = false
+                                        errorMessage = msg
+                                    },
+                                    scope = scope,
+                                    onAuthCancelled = {
+                                        isLoading = false
+                                    }
+                                )
+                            }
                         },
                         enabled = !isLoading && !isAutoChecking,
                         modifier = Modifier

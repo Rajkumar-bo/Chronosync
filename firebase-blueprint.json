@@ -45,6 +45,18 @@
           "type": "string",
           "description": "Optional YYYY-MM-DD local date when this scheduled task was marked completed for the day."
         },
+        "permanent": {
+          "type": "boolean",
+          "description": "True if permanent, false if temporary with an expiration time limit."
+        },
+        "expiresAtMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds when a temporary schedule item expires (0 if permanent)."
+        },
+        "durationHours": {
+          "type": "integer",
+          "description": "Chosen time limit in hours for temporary schedule items (0 if permanent)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

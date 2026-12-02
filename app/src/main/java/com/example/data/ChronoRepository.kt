@@ -196,6 +196,12 @@ class ChronoRepository(
             require(cleanTitle.isNotEmpty()) { "Title cannot be empty" }
             val docRef = userRoot(uid).collection("schedules").document()
             docPath = docRef.path
+            val safeTempHours = if (draft.permanent) 0L else draft.tempDurationHours.coerceIn(1L, 87600L)
+            val expiresAt = when {
+                draft.permanent -> 0L
+                draft.expiresAtMillis > 0L -> draft.expiresAtMillis
+                else -> System.currentTimeMillis() + (safeTempHours * 3_600_000L)
+            }
             val payload = mapOf(
                 "title" to cleanTitle,
                 "notes" to draft.notes.trim().take(1000),
@@ -207,6 +213,9 @@ class ChronoRepository(
                 "autoTimer" to draft.autoTimer,
                 "sortOrder" to sortOrder.coerceIn(0L, 100000L),
                 "completedDate" to "",
+                "permanent" to draft.permanent,
+                "expiresAtMillis" to expiresAt,
+                "durationHours" to safeTempHours,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -228,8 +237,15 @@ class ChronoRepository(
             require(validDrafts.isNotEmpty()) { "Add at least one schedule item with a title" }
             path = "users/$uid/schedules"
             val batch = db.batch()
+            val nowMs = System.currentTimeMillis()
             validDrafts.forEachIndexed { idx, draft ->
                 val docRef = userRoot(uid).collection("schedules").document()
+                val safeTempHours = if (draft.permanent) 0L else draft.tempDurationHours.coerceIn(1L, 87600L)
+                val expiresAt = when {
+                    draft.permanent -> 0L
+                    draft.expiresAtMillis > 0L -> draft.expiresAtMillis
+                    else -> nowMs + (safeTempHours * 3_600_000L)
+                }
                 val payload = mapOf(
                     "title" to draft.title.trim().take(120),
                     "notes" to draft.notes.trim().take(1000),
@@ -241,6 +257,9 @@ class ChronoRepository(
                     "autoTimer" to draft.autoTimer,
                     "sortOrder" to (startingOrder + idx).coerceIn(0L, 100000L),
                     "completedDate" to "",
+                    "permanent" to draft.permanent,
+                    "expiresAtMillis" to expiresAt,
+                    "durationHours" to safeTempHours,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -267,7 +286,10 @@ class ChronoRepository(
         autoAlarm: Boolean?,
         autoTimer: Boolean?,
         sortOrder: Long?,
-        completedDate: String?
+        completedDate: String?,
+        permanent: Boolean?,
+        tempDurationHours: Long?,
+        expiresAtMillis: Long?
     ): Result<Unit> {
         var docPath = "users/unknown/schedules/$scheduleId"
         return try {
@@ -292,6 +314,19 @@ class ChronoRepository(
             autoTimer?.let { updates["autoTimer"] = it }
             sortOrder?.let { updates["sortOrder"] = it.coerceIn(0L, 100000L) }
             completedDate?.let { updates["completedDate"] = it.trim().take(16) }
+            if (permanent != null) {
+                updates["permanent"] = permanent
+                if (permanent) {
+                    updates["durationHours"] = 0L
+                    updates["expiresAtMillis"] = 0L
+                } else {
+                    val safeHours = (tempDurationHours ?: 24L).coerceIn(1L, 87600L)
+                    val targetExpiry = expiresAtMillis?.takeIf { it > 0L }
+                        ?: (System.currentTimeMillis() + (safeHours * 3_600_000L))
+                    updates["durationHours"] = safeHours
+                    updates["expiresAtMillis"] = targetExpiry
+                }
+            }
 
             docRef.update(updates).await()
             Result.success(Unit)

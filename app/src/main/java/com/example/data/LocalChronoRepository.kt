@@ -100,6 +100,12 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                 require(cleanTitle.isNotEmpty()) { "Title cannot be empty" }
                 val id = UUID.randomUUID().toString()
                 val now = Timestamp(Date())
+                val safeTempHours = if (draft.permanent) 0L else draft.tempDurationHours.coerceIn(1L, 87600L)
+                val expiresAt = when {
+                    draft.permanent -> 0L
+                    draft.expiresAtMillis > 0L -> draft.expiresAtMillis
+                    else -> System.currentTimeMillis() + (safeTempHours * 3_600_000L)
+                }
                 val item = ScheduleItem(
                     id = id,
                     title = cleanTitle,
@@ -112,6 +118,9 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                     autoTimer = draft.autoTimer,
                     sortOrder = sortOrder.coerceIn(0L, 100000L),
                     completedDate = "",
+                    permanent = draft.permanent,
+                    expiresAtMillis = expiresAt,
+                    durationHours = safeTempHours,
                     createdAt = now,
                     updatedAt = now
                 )
@@ -129,7 +138,14 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
             val validDrafts = drafts.filter { it.title.trim().isNotEmpty() }
             require(validDrafts.isNotEmpty()) { "Add at least one schedule item with a title" }
             val now = Timestamp(Date())
+            val nowMs = System.currentTimeMillis()
             val created = validDrafts.mapIndexed { idx, draft ->
+                val safeTempHours = if (draft.permanent) 0L else draft.tempDurationHours.coerceIn(1L, 87600L)
+                val expiresAt = when {
+                    draft.permanent -> 0L
+                    draft.expiresAtMillis > 0L -> draft.expiresAtMillis
+                    else -> nowMs + (safeTempHours * 3_600_000L)
+                }
                 ScheduleItem(
                     id = UUID.randomUUID().toString(),
                     title = draft.title.trim().take(120),
@@ -142,6 +158,9 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                     autoTimer = draft.autoTimer,
                     sortOrder = (startingOrder + idx).coerceIn(0L, 100000L),
                     completedDate = "",
+                    permanent = draft.permanent,
+                    expiresAtMillis = expiresAt,
+                    durationHours = safeTempHours,
                     createdAt = now,
                     updatedAt = now
                 )
@@ -163,7 +182,10 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
         autoAlarm: Boolean?,
         autoTimer: Boolean?,
         sortOrder: Long?,
-        completedDate: String?
+        completedDate: String?,
+        permanent: Boolean?,
+        tempDurationHours: Long?,
+        expiresAtMillis: Long?
     ): Result<Unit> = writeMutex.withLock {
         runCatching {
             require(scheduleId.isNotBlank()) { "Schedule ID required" }
@@ -176,6 +198,18 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                         require(trimmed.isNotEmpty()) { "Title cannot be blank" }
                         trimmed
                     } ?: item.title
+                    val nextPermanent = permanent ?: item.permanent
+                    val nextDurationHours = when {
+                        permanent == null -> item.durationHours
+                        nextPermanent -> 0L
+                        else -> (tempDurationHours ?: item.durationHours.takeIf { it > 0L } ?: 24L).coerceIn(1L, 87600L)
+                    }
+                    val nextExpiresAt = when {
+                        permanent == null -> item.expiresAtMillis
+                        nextPermanent -> 0L
+                        expiresAtMillis != null && expiresAtMillis > 0L -> expiresAtMillis
+                        else -> System.currentTimeMillis() + (nextDurationHours * 3_600_000L)
+                    }
                     item.copy(
                         title = nextTitle,
                         notes = notes?.trim()?.take(1000) ?: item.notes,
@@ -187,6 +221,9 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                         autoTimer = autoTimer ?: item.autoTimer,
                         sortOrder = sortOrder?.coerceIn(0L, 100000L) ?: item.sortOrder,
                         completedDate = completedDate?.trim()?.take(16) ?: item.completedDate,
+                        permanent = nextPermanent,
+                        expiresAtMillis = nextExpiresAt,
+                        durationHours = nextDurationHours,
                         updatedAt = now
                     )
                 }
@@ -548,6 +585,9 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                             autoTimer = o.optBoolean("autoTimer", false),
                             sortOrder = o.optLong("sortOrder", i.toLong()),
                             completedDate = o.optString("completedDate", ""),
+                            permanent = o.optBoolean("permanent", true),
+                            expiresAtMillis = o.optLong("expiresAtMillis", 0L),
+                            durationHours = o.optLong("durationHours", 0L),
                             createdAt = o.optTimestamp("createdAt"),
                             updatedAt = o.optTimestamp("updatedAt")
                         )
@@ -725,6 +765,9 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                     put("autoTimer", s.autoTimer)
                     put("sortOrder", s.sortOrder)
                     put("completedDate", s.completedDate)
+                    put("permanent", s.permanent)
+                    put("expiresAtMillis", s.expiresAtMillis)
+                    put("durationHours", s.durationHours)
                     s.createdAt?.let { put("createdAt", it.toDate().time) }
                     s.updatedAt?.let { put("updatedAt", it.toDate().time) }
                 }

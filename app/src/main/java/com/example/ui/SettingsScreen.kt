@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
@@ -90,7 +92,9 @@ fun SettingsScreen(
     onQuickExportCsv: () -> Unit,
     onQuickExportPdf: () -> Unit,
     onImportScheduleFile: () -> Unit,
-    onOpenExportOptions: () -> Unit
+    onOpenExportOptions: () -> Unit,
+    aiProviderSummary: String = "Built-in Gemini • gemini-3.8-flash",
+    onOpenAiProviderSetup: () -> Unit = {}
 ) {
     val sectionColors = LocalSectionColors.current
     val haptics = rememberChronoHaptics()
@@ -139,6 +143,67 @@ fun SettingsScreen(
                         tint = onSettingsAccent,
                         modifier = Modifier.size(30.dp)
                     )
+                }
+            }
+        }
+
+        // AI Engine & Connect Any AI Card
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, sectionColors.ai.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(sectionColors.ai.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = sectionColors.ai
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("AI Engine & Connect Any AI", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Active: $aiProviderSummary",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = sectionColors.ai,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Switch between Built-in Gemini Cloud, Gemini API Key, OpenAI, Claude, Groq, OpenRouter, Custom URL, or External AI Bridge",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            haptics.tick()
+                            onOpenAiProviderSetup()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = sectionColors.ai),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_ai_provider_button")
+                    ) {
+                        Text(
+                            text = "Configure AI / API Keys",
+                            color = NamedColorPalette.onColorFor(sectionColors.ai),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

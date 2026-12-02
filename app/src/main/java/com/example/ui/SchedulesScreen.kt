@@ -1,5 +1,11 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,6 +45,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PlaylistAdd
@@ -83,8 +92,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -102,6 +115,9 @@ import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
 import com.example.viewmodel.TagSuggestionUiState
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,7 +137,9 @@ fun SchedulesScreen(
         durationMinutes: Long,
         enabled: Boolean,
         autoAlarm: Boolean,
-        autoTimer: Boolean
+        autoTimer: Boolean,
+        permanent: Boolean,
+        tempDurationHours: Long
     ) -> Unit,
     onToggleEnabled: (ScheduleItem) -> Unit,
     onToggleCompletedToday: (ScheduleItem) -> Unit,
@@ -139,7 +157,8 @@ fun SchedulesScreen(
     onClearAiTagSuggestion: () -> Unit,
     onCreateSuggestedCustomTag: (name: String, colorName: String, onCreated: (String) -> Unit) -> Unit,
     darkTheme: Boolean,
-    onToggleTheme: (Boolean) -> Unit
+    onToggleTheme: (Boolean) -> Unit,
+    onScrollDownHideBars: () -> Unit = {}
 ) {
     val sectionColors = LocalSectionColors.current
     val haptics = rememberChronoHaptics()
@@ -178,102 +197,289 @@ fun SchedulesScreen(
     var showCustomHubDialog by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<ScheduleItem?>(null) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    var isScheduleBarExpanded by rememberSaveable { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Dynamic Section Hero Banner
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            activeSectionColor,
-                            activeSectionColor.copy(alpha = 0.72f)
-                        )
-                    )
-                )
-                .padding(18.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "$activeTagName Schedule",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = onActiveColor
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        val enabledCount = filteredItems.count { it.enabled }
-                        val expiryText = activeTagObj?.let { " • ${it.remainingLabel()}" } ?: ""
-                        Text(
-                            text = "${filteredItems.size} items ($enabledCount active)$expiryText",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = onActiveColor.copy(alpha = 0.88f)
-                        )
+    val activeTagIcon = when (selectedTagId) {
+        BuiltInTags.COLLEGE -> Icons.Filled.School
+        BuiltInTags.VACATION -> Icons.Filled.BeachAccess
+        BuiltInTags.CALL_LIST -> Icons.Filled.Call
+        else -> Icons.Filled.Label
+    }
+
+    val scheduleNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -12f) {
+                    if (isScheduleBarExpanded) {
+                        isScheduleBarExpanded = false
                     }
+                    onScrollDownHideBars()
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(scheduleNestedScroll)
+    ) {
+        // Compact Show-on-Tap Top Bar (visible when the full College/Schedule bar is tucked upward)
+        AnimatedVisibility(
+            visible = !isScheduleBarExpanded,
+            enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(200)) + fadeIn(tween(160)),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(180)) + fadeOut(tween(120))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = {
+                        haptics.tick()
+                        isScheduleBarExpanded = true
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = activeSectionColor,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("expand_schedule_bar_button")
+                ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Quick Light / Dark Material 3 Theme Switcher
-                        Surface(
-                            onClick = {
-                                haptics.toggle(!darkTheme)
-                                onToggleTheme(!darkTheme)
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = onActiveColor.copy(alpha = 0.18f),
-                            modifier = Modifier.testTag("schedules_theme_toggle_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                contentAlignment = Alignment.Center
+                            Icon(
+                                imageVector = activeTagIcon,
+                                contentDescription = null,
+                                tint = onActiveColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "$activeTagName Schedule",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = onActiveColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = onActiveColor.copy(alpha = 0.2f)
                             ) {
-                                Icon(
-                                    imageVector = if (darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                                    contentDescription = if (darkTheme) "Switch to light theme" else "Switch to dark theme",
-                                    tint = onActiveColor,
-                                    modifier = Modifier.size(18.dp)
+                                Text(
+                                    text = "${filteredItems.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = onActiveColor,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
                             }
                         }
 
-                        // Custom Button (Multiple tags + Bulk add schedule items)
-                        Surface(
-                            onClick = { showCustomHubDialog = true },
-                            shape = RoundedCornerShape(14.dp),
-                            color = onActiveColor.copy(alpha = 0.18f),
-                            modifier = Modifier.testTag("custom_hub_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Tune,
-                                    contentDescription = "Custom tags and multi-add",
-                                    tint = onActiveColor,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Custom +",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = onActiveColor
-                                )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (searchQuery.isNotBlank()) {
+                                Surface(
+                                    onClick = { searchQuery = "" },
+                                    shape = CircleShape,
+                                    color = onActiveColor.copy(alpha = 0.22f),
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .testTag("compact_clear_search_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Search,
+                                            contentDescription = "Active search filter",
+                                            tint = onActiveColor,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Clear search",
+                                            tint = onActiveColor,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
                             }
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Show schedule bar and tags",
+                                tint = onActiveColor,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                // Quick 1-tap Add Item button even when header bar is collapsed
+                Surface(
+                    onClick = {
+                        haptics.tick()
+                        showAddSheet = true
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = sectionColors.addItem,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("quick_add_schedule_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Add schedule item",
+                            tint = NamedColorPalette.onColorFor(sectionColors.addItem),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Collapsible Full College / Schedule Bar (slides upward on scroll or tap)
+        AnimatedVisibility(
+            visible = isScheduleBarExpanded,
+            enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(240)) + fadeIn(tween(180)),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(220)) + fadeOut(tween(150))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Dynamic Section Hero Banner
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    activeSectionColor,
+                                    activeSectionColor.copy(alpha = 0.72f)
+                                )
+                            )
+                        )
+                        .padding(18.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$activeTagName Schedule",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = onActiveColor
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                val enabledCount = filteredItems.count { it.enabled }
+                                val expiryText = activeTagObj?.let { " • ${it.remainingLabel()}" } ?: ""
+                                Text(
+                                    text = "${filteredItems.size} items ($enabledCount active)$expiryText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = onActiveColor.copy(alpha = 0.88f)
+                                )
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Quick Light / Dark Material 3 Theme Switcher
+                                Surface(
+                                    onClick = {
+                                        haptics.toggle(!darkTheme)
+                                        onToggleTheme(!darkTheme)
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = onActiveColor.copy(alpha = 0.18f),
+                                    modifier = Modifier.testTag("schedules_theme_toggle_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                            contentDescription = if (darkTheme) "Switch to light theme" else "Switch to dark theme",
+                                            tint = onActiveColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                // Custom Button (Multiple tags + Bulk add schedule items)
+                                Surface(
+                                    onClick = { showCustomHubDialog = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = onActiveColor.copy(alpha = 0.18f),
+                                    modifier = Modifier.testTag("custom_hub_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Tune,
+                                            contentDescription = "Custom tags and multi-add",
+                                            tint = onActiveColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Custom +",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = onActiveColor
+                                        )
+                                    }
+                                }
+
+                                // Collapse Schedule Bar Upward button
+                                Surface(
+                                    onClick = {
+                                        haptics.tick()
+                                        isScheduleBarExpanded = false
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = onActiveColor.copy(alpha = 0.22f),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("collapse_schedule_bar_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.KeyboardArrowUp,
+                                            contentDescription = "Hide schedule bar upward",
+                                            tint = onActiveColor,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
 
                 // Quick action toolbar: Add Item, Bulk Add, Delete All
                 Row(
@@ -522,6 +728,8 @@ fun SchedulesScreen(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
             )
         }
+            }
+        }
 
         // Schedule List Content
         when (schedulesState) {
@@ -757,7 +965,7 @@ fun SchedulesScreen(
                 showAddSheet = false
                 editingItem = null
             },
-            onSave = { title, notes, tagId, timeMinutes, durationMinutes, enabled, autoAlarm, autoTimer ->
+            onSave = { title, notes, tagId, timeMinutes, durationMinutes, enabled, autoAlarm, autoTimer, permanent, tempDurationHours ->
                 haptics.confirm()
                 onClearAiTagSuggestion()
                 if (currentEdit == null) {
@@ -770,7 +978,9 @@ fun SchedulesScreen(
                             durationMinutes = durationMinutes,
                             enabled = enabled,
                             autoAlarm = autoAlarm,
-                            autoTimer = autoTimer
+                            autoTimer = autoTimer,
+                            permanent = permanent,
+                            tempDurationHours = tempDurationHours
                         )
                     )
                 } else {
@@ -783,7 +993,9 @@ fun SchedulesScreen(
                         durationMinutes,
                         enabled,
                         autoAlarm,
-                        autoTimer
+                        autoTimer,
+                        permanent,
+                        tempDurationHours
                     )
                 }
                 showAddSheet = false
@@ -926,6 +1138,29 @@ private fun ScheduleItemCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = completedGreen
+                            )
+                        }
+                    }
+                    if (!item.permanent) {
+                        val expired = item.isExpired()
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (expired) MaterialTheme.colorScheme.errorContainer
+                                    else MaterialTheme.colorScheme.tertiaryContainer
+                                )
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = if (expired) "Expired" else "Temp • ${item.remainingLabel()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (expired) MaterialTheme.colorScheme.onErrorContainer
+                                else MaterialTheme.colorScheme.onTertiaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1145,7 +1380,9 @@ private fun ScheduleEditorBottomSheet(
         durationMinutes: Long,
         enabled: Boolean,
         autoAlarm: Boolean,
-        autoTimer: Boolean
+        autoTimer: Boolean,
+        permanent: Boolean,
+        tempDurationHours: Long
     ) -> Unit
 ) {
     val haptics = rememberChronoHaptics()
@@ -1158,7 +1395,33 @@ private fun ScheduleEditorBottomSheet(
     var enabled by remember { mutableStateOf(initialItem?.enabled ?: true) }
     var autoAlarm by remember { mutableStateOf(initialItem?.autoAlarm ?: true) }
     var autoTimer by remember { mutableStateOf(initialItem?.autoTimer ?: false) }
+    var permanent by remember { mutableStateOf(initialItem?.permanent ?: true) }
+    var tempUnitDays by remember {
+        mutableStateOf(
+            initialItem != null && !initialItem.permanent &&
+                initialItem.durationHours >= 24L && initialItem.durationHours % 24L == 0L
+        )
+    }
+    var tempTimeValueText by remember {
+        mutableStateOf(
+            if (initialItem != null && !initialItem.permanent && initialItem.durationHours > 0L) {
+                if (initialItem.durationHours >= 24L && initialItem.durationHours % 24L == 0L) {
+                    (initialItem.durationHours / 24L).toString()
+                } else {
+                    initialItem.durationHours.toString()
+                }
+            } else {
+                "24"
+            }
+        )
+    }
     var lastAutoAnalyzedKey by remember { mutableStateOf("") }
+
+    val resolvedTempHours: Long = remember(tempTimeValueText, tempUnitDays) {
+        val raw = tempTimeValueText.toLongOrNull() ?: if (tempUnitDays) 1L else 24L
+        val hours = if (tempUnitDays) raw * 24L else raw
+        hours.coerceIn(1L, 87600L)
+    }
 
     DisposableEffect(Unit) {
         onDispose { onClearAiTagSuggestion() }
@@ -1461,6 +1724,163 @@ private fun ScheduleEditorBottomSheet(
                 }
             }
 
+            // Duration Mode: Permanent vs Temporary with Time Limit
+            Text("Duration Mode", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilterChip(
+                    selected = permanent,
+                    onClick = {
+                        haptics.tick()
+                        permanent = true
+                    },
+                    label = { Text("Permanent") },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("schedule_mode_permanent"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = accentColor,
+                        selectedLabelColor = NamedColorPalette.onColorFor(accentColor)
+                    )
+                )
+                FilterChip(
+                    selected = !permanent,
+                    onClick = {
+                        haptics.tick()
+                        permanent = false
+                    },
+                    label = { Text("Temporary (With Time)") },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("schedule_mode_temporary"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = accentColor,
+                        selectedLabelColor = NamedColorPalette.onColorFor(accentColor)
+                    )
+                )
+            }
+
+            AnimatedVisibility(
+                visible = !permanent,
+                enter = expandVertically(animationSpec = tween(220)) + fadeIn(tween(160)),
+                exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(tween(120))
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = accentColor.copy(alpha = 0.08f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, accentColor.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Choose Temporary Time Limit",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accentColor,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                Triple(1L, false, "1 Hour"),
+                                Triple(6L, false, "6 Hours"),
+                                Triple(12L, false, "12 Hours"),
+                                Triple(1L, true, "1 Day"),
+                                Triple(3L, true, "3 Days"),
+                                Triple(7L, true, "7 Days"),
+                                Triple(30L, true, "30 Days")
+                            ).forEach { (value, isDays, label) ->
+                                val presetHours = if (isDays) value * 24L else value
+                                FilterChip(
+                                    selected = resolvedTempHours == presetHours,
+                                    onClick = {
+                                        haptics.tick()
+                                        tempUnitDays = isDays
+                                        tempTimeValueText = value.toString()
+                                    },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("temp_preset_${presetHours}h")
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = tempTimeValueText,
+                                onValueChange = { input ->
+                                    if (input.all(Char::isDigit) && input.length <= 5) {
+                                        tempTimeValueText = input
+                                    }
+                                },
+                                label = { Text(if (tempUnitDays) "Time Limit (Days)" else "Time Limit (Hours)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("schedule_temp_time_input")
+                            )
+                            FilterChip(
+                                selected = !tempUnitDays,
+                                onClick = {
+                                    haptics.tick()
+                                    if (tempUnitDays) {
+                                        val days = (tempTimeValueText.toLongOrNull() ?: 1L).coerceAtLeast(1L)
+                                        tempUnitDays = false
+                                        tempTimeValueText = (days * 24L).coerceAtMost(87600L).toString()
+                                    }
+                                },
+                                label = { Text("Hours") },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("temp_unit_hours")
+                            )
+                            FilterChip(
+                                selected = tempUnitDays,
+                                onClick = {
+                                    haptics.tick()
+                                    if (!tempUnitDays) {
+                                        val hrs = (tempTimeValueText.toLongOrNull() ?: 24L).coerceAtLeast(1L)
+                                        tempUnitDays = true
+                                        tempTimeValueText = ((hrs + 23L) / 24L).coerceAtLeast(1L).toString()
+                                    }
+                                },
+                                label = { Text("Days") },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("temp_unit_days")
+                            )
+                        }
+
+                        val expiryPreview = remember(resolvedTempHours) {
+                            val expiryDate = Date(System.currentTimeMillis() + resolvedTempHours * 3_600_000L)
+                            SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(expiryDate)
+                        }
+                        Text(
+                            text = if (initialItem != null && !initialItem.permanent) {
+                                "Currently ${initialItem.remainingLabel()} • Saving sets expiry to $expiryPreview"
+                            } else {
+                                "Expires on $expiryPreview (${resolvedTempHours}h from now)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1509,7 +1929,18 @@ private fun ScheduleEditorBottomSheet(
                     val h = (hourText.toIntOrNull() ?: 9).coerceIn(0, 23)
                     val m = (minuteText.toIntOrNull() ?: 0).coerceIn(0, 59)
                     val dur = (durationText.toLongOrNull() ?: 45L).coerceIn(1L, 1440L)
-                    onSave(title, notes, tagId, (h * 60 + m).toLong(), dur, enabled, autoAlarm, autoTimer)
+                    onSave(
+                        title,
+                        notes,
+                        tagId,
+                        (h * 60 + m).toLong(),
+                        dur,
+                        enabled,
+                        autoAlarm,
+                        autoTimer,
+                        permanent,
+                        if (permanent) 0L else resolvedTempHours
+                    )
                 },
                 enabled = title.trim().isNotEmpty(),
                 modifier = Modifier
@@ -1538,6 +1969,8 @@ private fun BulkAddScheduleSheet(
     onSaveAll: (List<ScheduleDraft>) -> Unit
 ) {
     var selectedTagId by remember { mutableStateOf(defaultTagId) }
+    var bulkPermanent by remember { mutableStateOf(true) }
+    var bulkTempHoursText by remember { mutableStateOf("24") }
     val rows = remember {
         mutableStateListOf(
             ScheduleDraft(title = "", timeMinutes = 540L, durationMinutes = 60L, tagId = defaultTagId),
@@ -1591,6 +2024,60 @@ private fun BulkAddScheduleSheet(
                         label = { Text(tag.name) }
                     )
                 }
+            }
+
+            // Batch Duration Mode (Permanent vs Temporary with Time)
+            Text("Duration Mode", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilterChip(
+                    selected = bulkPermanent,
+                    onClick = { bulkPermanent = true },
+                    label = { Text("Permanent") },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("bulk_schedule_mode_permanent")
+                )
+                FilterChip(
+                    selected = !bulkPermanent,
+                    onClick = { bulkPermanent = false },
+                    label = { Text("Temporary (With Time)") },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("bulk_schedule_mode_temporary")
+                )
+            }
+            if (!bulkPermanent) {
+                val bulkHours = (bulkTempHoursText.toLongOrNull() ?: 24L).coerceIn(1L, 87600L)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        6L to "6 Hours",
+                        24L to "1 Day",
+                        72L to "3 Days",
+                        168L to "7 Days",
+                        720L to "30 Days"
+                    ).forEach { (hrs, label) ->
+                        FilterChip(
+                            selected = bulkHours == hrs,
+                            onClick = { bulkTempHoursText = hrs.toString() },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = bulkTempHoursText,
+                    onValueChange = { if (it.all(Char::isDigit) && it.length <= 5) bulkTempHoursText = it },
+                    label = { Text("Temporary Time Limit (Hours)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("bulk_schedule_temp_hours_input")
+                )
             }
 
             rows.forEachIndexed { index, draft ->
@@ -1684,7 +2171,16 @@ private fun BulkAddScheduleSheet(
                 Text("Add Another Row")
             }
 
-            val validRows = rows.filter { it.title.trim().isNotEmpty() }.map { it.copy(tagId = selectedTagId) }
+            val resolvedBulkHours = (bulkTempHoursText.toLongOrNull() ?: 24L).coerceIn(1L, 87600L)
+            val validRows = rows
+                .filter { it.title.trim().isNotEmpty() }
+                .map {
+                    it.copy(
+                        tagId = selectedTagId,
+                        permanent = bulkPermanent,
+                        tempDurationHours = if (bulkPermanent) 0L else resolvedBulkHours
+                    )
+                }
             Button(
                 onClick = { onSaveAll(validRows) },
                 enabled = validRows.isNotEmpty(),

@@ -57,7 +57,8 @@ jobs:
           if [ -f app/google-services.json ]; then
             echo "Firebase config found: app/google-services.json (Google Cloud Sync & AI enabled)"
           else
-            echo "No app/google-services.json found; building APK for Local Mode (add GOOGLE_SERVICES_JSON secret for Cloud Sync & AI)."
+            echo "::error::Missing app/google-services.json! Open GitHub -> Settings -> Secrets and variables -> Actions -> New repository secret, create GOOGLE_SERVICES_JSON, and paste the contents of app/google-services.json from AI Studio."
+            exit 1
           fi
 
           if [ ! -f debug.keystore ] && [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
@@ -70,32 +71,23 @@ jobs:
 
           if [ -f debug.keystore ]; then
             if ! keytool -list -keystore debug.keystore -storepass android > /dev/null 2>&1; then
-              echo "Decoded debug.keystore was invalid; generating a fresh debug keystore."
+              echo "Decoded debug.keystore was invalid; removing corrupted keystore."
               rm -f debug.keystore
             fi
           fi
 
           if [ ! -f debug.keystore ]; then
-            echo "::warning::No debug.keystore.base64 or DEBUG_KEYSTORE_BASE64 secret found. Generating a temporary keystore — Google Sign-In will NOT work on phone until you add the DEBUG_KEYSTORE_BASE64 secret from AI Studio."
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            echo "::error::Missing debug.keystore! Open GitHub -> Settings -> Secrets and variables -> Actions -> New repository secret, create DEBUG_KEYSTORE_BASE64, and paste the contents of debug.keystore.base64 from AI Studio."
+            exit 1
           fi
 
           SHA1_HEX="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | awk '/SHA1:/ {print $2}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
           echo "Signing APK with debug.keystore SHA-1: $SHA1_HEX"
-          if [ -f app/google-services.json ] && [ -n "$SHA1_HEX" ]; then
-            if grep -qi "$SHA1_HEX" app/google-services.json; then
-              echo "SHA-1 matches app/google-services.json — Google Sign-In is properly configured!"
-            else
-              echo "::warning::Keystore SHA-1 ($SHA1_HEX) does NOT match app/google-services.json! Add AI Studio's debug.keystore.base64 as the DEBUG_KEYSTORE_BASE64 GitHub secret so Google Sign-In works."
-            fi
+          if grep -qi "$SHA1_HEX" app/google-services.json; then
+            echo "Verified: Keystore SHA-1 matches app/google-services.json (Google Sign-In ready)."
+          else
+            echo "::error::Keystore SHA-1 ($SHA1_HEX) does not match app/google-services.json! Re-copy debug.keystore.base64 from AI Studio into the DEBUG_KEYSTORE_BASE64 GitHub secret."
+            exit 1
           fi
 
       - name: Set up Gradle 9.3.1

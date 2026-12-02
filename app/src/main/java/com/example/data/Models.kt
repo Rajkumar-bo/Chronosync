@@ -58,11 +58,34 @@ data class ScheduleItem(
     val autoTimer: Boolean = false,
     val sortOrder: Long = 0L,
     val completedDate: String = "",
+    val permanent: Boolean = true,
+    val expiresAtMillis: Long = 0L,
+    val durationHours: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun isCompletedToday(todayKey: String = todayDateKey()): Boolean =
         completedDate.isNotBlank() && completedDate == todayKey
+
+    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        !permanent && expiresAtMillis > 0L && nowMillis > expiresAtMillis
+
+    fun remainingLabel(nowMillis: Long = System.currentTimeMillis()): String {
+        if (permanent) return "Permanent"
+        if (expiresAtMillis <= 0L) {
+            return if (durationHours > 0L) "${durationHours}h limit" else "Temporary"
+        }
+        val diffMs = expiresAtMillis - nowMillis
+        if (diffMs <= 0L) return "Expired"
+        val totalHours = diffMs / 3_600_000L
+        val days = totalHours / 24L
+        val hours = totalHours % 24L
+        return when {
+            days > 0 -> "${days}d ${hours}h left"
+            totalHours > 0 -> "${totalHours}h left"
+            else -> "${(diffMs / 60_000L).coerceAtLeast(1)}m left"
+        }
+    }
 }
 
 @Keep
@@ -206,7 +229,10 @@ data class ScheduleDraft(
     val durationMinutes: Long = 45L,
     val enabled: Boolean = true,
     val autoAlarm: Boolean = true,
-    val autoTimer: Boolean = false
+    val autoTimer: Boolean = false,
+    val permanent: Boolean = true,
+    val tempDurationHours: Long = 24L,
+    val expiresAtMillis: Long = 0L
 )
 
 fun formatTime12h(timeMinutes: Long): String {
