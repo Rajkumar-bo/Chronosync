@@ -503,29 +503,21 @@ fun AiProviderSetupSheet(
                     Text("1. Copy Live Prompt for Any AI")
                 }
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "2. Paste AI JSON Reply",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (bridgeReplyJson.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    haptics.tick()
-                                    bridgeReplyJson = ""
-                                    bridgeStatus = null
-                                }
-                            ) {
-                                Text("Clear")
-                            }
-                        }
-                        TextButton(
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
                             onClick = {
                                 haptics.tick()
                                 val clipText = clipboard.getText()?.text.orEmpty()
@@ -535,11 +527,29 @@ fun AiProviderSetupSheet(
                                 } else {
                                     onShowNotice("Clipboard is empty")
                                 }
-                            }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("paste_external_ai_json_button")
                         ) {
-                            Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Paste")
+                            Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Paste", maxLines = 1, softWrap = false)
+                        }
+                        if (bridgeReplyJson.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.tick()
+                                    bridgeReplyJson = ""
+                                    bridgeStatus = null
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clear_external_ai_json_button")
+                            ) {
+                                Text("Clear", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }

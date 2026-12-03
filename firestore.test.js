@@ -132,9 +132,30 @@ test("Schedules: owner CRUD, partial update, reorder, and negative security boun
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = new Date(Date.now() - 10000);
 
-  // Create succeeds
+  // Create permanent schedule succeeds
   await assertSucceeds(
     aliceDb.doc(`users/${ALICE_UID}/schedules/sched_1`).set(validSchedulePayload(created))
+  );
+
+  // Create temporary schedule matching ChronoRepository.addScheduleItem exact payload succeeds
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/schedules/sched_temp_1`).set({
+      title: "DSTL PUT Seated Block 1: Group Theory & Normal Subgroups",
+      notes: "seated; timed practice & 1-line summary per question",
+      tagId: "tag_dstlput_1",
+      timeMinutes: 515,
+      durationMinutes: 30,
+      enabled: true,
+      autoAlarm: true,
+      autoTimer: false,
+      sortOrder: 1,
+      completedDate: "",
+      permanent: false,
+      expiresAtMillis: Date.now() + 48 * 3600000,
+      durationHours: 48,
+      createdAt: created,
+      updatedAt: created,
+    })
   );
 
   // List succeeds for owner, fails for other user
