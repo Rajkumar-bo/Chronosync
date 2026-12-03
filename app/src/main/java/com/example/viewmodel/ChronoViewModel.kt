@@ -920,48 +920,57 @@ class ChronoViewModel(
     }
 
     fun applyExternalAiJson(rawInput: String, onDone: (Boolean, String) -> Unit) {
-        val parsedRes = aiService.parseExternalAiResponse(rawInput)
-        parsedRes.onFailure { err ->
-            val msg = err.localizedMessage ?: "Could not parse AI JSON response."
-            onDone(false, msg)
-            return
-        }
-        val parsed = parsedRes.getOrThrow()
-        if (parsed.actions.isEmpty()) {
-            onDone(
-                false,
-                "No executable actions found in the pasted JSON. Make sure your AI returned an \"actions\" array with ADD_SCHEDULE / UPDATE_SCHEDULE / CREATE_TAG items."
-            )
-            return
-        }
         viewModelScope.launch {
             _aiLoading.value = true
             _aiError.value = null
             try {
-                var sessionId = _activeSessionId.value
-                var currentCount = activeMessagesState.value.size.toLong()
-                if (sessionId.isNullOrBlank()) {
-                    val createRes = repository.createAiSession(
-                        title = "External AI Customizer",
-                        firstPreview = parsed.reply.take(80)
-                    )
-                    sessionId = createRes.getOrNull()
-                    if (!sessionId.isNullOrBlank()) {
-                        _activeSessionId.value = sessionId
-                        currentCount = 0L
-                    }
+                val parsedRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    aiService.parseExternalAiResponse(rawInput)
                 }
+                val parsed = parsedRes.getOrElse { err ->
+                    val msg = err.localizedMessage ?: "Could not parse AI JSON response."
+                    onDone(false, msg)
+                    return@launch
+                }
+                if (parsed.actions.isEmpty()) {
+                    val hint = if (parsed.reply.isNotBlank() && parsed.reply != "Done! Your request has been processed.") {
+                        "AI replied \"${parsed.reply.take(80)}\" with no actions. Ask your AI to include an \"actions\" array with ADD_SCHEDULE / CREATE_TAG items."
+                    } else {
+                        "No executable actions found in the pasted JSON. Make sure your AI returned an \"actions\" array with ADD_SCHEDULE / UPDATE_SCHEDULE / CREATE_TAG items."
+                    }
+                    onDone(false, hint)
+                    return@launch
+                }
+
                 val report = executeAiActions(parsed.actions)
                 val summary = report.appliedNotes.joinToString(" • ")
-                if (!sessionId.isNullOrBlank()) {
-                    repository.appendAiMessage(
-                        sessionId = sessionId,
-                        role = "model",
-                        text = parsed.reply,
-                        appliedActions = summary,
-                        newMessageCount = currentCount + 1L
-                    )
+
+                // Best-effort chat history logging — never fail the user's applied changes if logging fails
+                runCatching {
+                    var sessionId = _activeSessionId.value
+                    var currentCount = activeMessagesState.value.size.toLong()
+                    if (sessionId.isNullOrBlank()) {
+                        val createRes = repository.createAiSession(
+                            title = "External AI Customizer",
+                            firstPreview = parsed.reply.take(80)
+                        )
+                        sessionId = createRes.getOrNull()
+                        if (!sessionId.isNullOrBlank()) {
+                            _activeSessionId.value = sessionId
+                            currentCount = 0L
+                        }
+                    }
+                    if (!sessionId.isNullOrBlank()) {
+                        repository.appendAiMessage(
+                            sessionId = sessionId,
+                            role = "model",
+                            text = parsed.reply,
+                            appliedActions = summary,
+                            newMessageCount = currentCount + 1L
+                        )
+                    }
                 }
+
                 if (report.focusTagId != null) {
                     _pendingFocusTagId.value = report.focusTagId
                 }

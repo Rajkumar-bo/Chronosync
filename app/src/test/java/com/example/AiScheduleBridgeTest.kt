@@ -174,14 +174,60 @@ class AiScheduleBridgeTest {
     }
 
     @Test
-    fun `parseTimeStringToMinutes handles 12h, 24h, and numeric minute formats`() {
+    fun `parseTimeStringToMinutes handles 12h, 24h, seconds, dotted meridiem, and numeric formats`() {
         val service = AiCustomizerService()
         assertEquals(570L, service.parseTimeStringToMinutes("9:30 AM"))
+        assertEquals(570L, service.parseTimeStringToMinutes("9:30 a.m."))
         assertEquals(840L, service.parseTimeStringToMinutes("2:00 PM"))
-        assertEquals(870L, service.parseTimeStringToMinutes("14:30"))
+        assertEquals(1290L, service.parseTimeStringToMinutes("09:30:00 PM"))
+        assertEquals(870L, service.parseTimeStringToMinutes("14:30:00"))
         assertEquals(0L, service.parseTimeStringToMinutes("12:00 AM"))
         assertEquals(720L, service.parseTimeStringToMinutes("12:00 PM"))
         assertEquals(540L, service.parseTimeStringToMinutes("540"))
+    }
+
+    @Test
+    fun `AiJsonSanitizer strips comments, trailing commas, smart quotes, NBSP, and escapes raw newlines while keeping URLs`() {
+        val messy = "json\nCopy code\n{\u00A0\n" +
+            "  \u201Creply\u201D: \u201CHello\nworld https://example.com/a\u201D, // inline comment\n" +
+            "  /* block comment */\n" +
+            "  \"actions\": [\n" +
+            "    {\"type\": \"ADD_SCHEDULE\", \"title\": \"DSTL Unit 1\",},\n" +
+            "  ],\n" +
+            "}"
+        val cleaned = com.example.data.AiJsonSanitizer.sanitizeJsonPayload(messy)
+        assertTrue(cleaned.startsWith("{"))
+        assertTrue(cleaned.endsWith("}"))
+        assertTrue("URL must stay intact: $cleaned", cleaned.contains("https://example.com/a"))
+        assertTrue("Inline comment must be removed: $cleaned", !cleaned.contains("inline comment"))
+        assertTrue("Block comment must be removed: $cleaned", !cleaned.contains("block comment"))
+        assertTrue("Trailing comma before } must be removed: $cleaned", !cleaned.contains(",}"))
+        assertTrue("Trailing comma before ] must be removed: $cleaned", !cleaned.contains(",]"))
+        assertTrue("Raw newline inside string must be escaped: $cleaned", cleaned.contains("Hello\\nworld"))
+    }
+
+    @Test
+    fun `AiJsonSanitizer extracts unclosed markdown fence, double-encoded JSON, multi-object pastes, and repairs truncated JSON`() {
+        // 1. Unclosed fence + truncated closing brace
+        val unclosed = "Sure! Here is your schedule:\n```jsonc\n{\"reply\":\"Done\",\"actions\":[{\"type\":\"ADD_SCHEDULE\",\"title\":\"Math\"}"
+        val unclosedCandidates = com.example.data.AiJsonSanitizer.extractCandidates(unclosed)
+        assertTrue(
+            "Expected repaired candidate closing ]} in $unclosedCandidates",
+            unclosedCandidates.any { it.endsWith("]}") && it.contains("\"ADD_SCHEDULE\"") }
+        )
+
+        // 2. Double-encoded JSON string
+        val doubleEncoded = "\"{\\\"reply\\\":\\\"OK\\\",\\\"actions\\\":[{\\\"type\\\":\\\"CREATE_TAG\\\",\\\"title\\\":\\\"DSTLPUT\\\"}]}\""
+        val unwrapped = com.example.data.AiJsonSanitizer.sanitizeJsonPayload(doubleEncoded)
+        assertTrue(unwrapped.startsWith("{\"reply\":\"OK\""))
+
+        // 3. Multiple consecutive JSON objects -> combined JSON array candidate
+        val multi = "{\"type\":\"CREATE_TAG\",\"title\":\"DSTLPUT\"}\n{\"type\":\"ADD_SCHEDULE\",\"title\":\"Unit 1\",\"tagId\":\"DSTLPUT\"}"
+        val multiCandidates = com.example.data.AiJsonSanitizer.extractCandidates(multi)
+        assertTrue(
+            "Expected combined JSON array candidate in $multiCandidates",
+            multiCandidates.any { it.startsWith("[{") && it.contains("CREATE_TAG") && it.contains("ADD_SCHEDULE") }
+        )
     }
 }
 

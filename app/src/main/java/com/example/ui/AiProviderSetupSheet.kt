@@ -513,21 +513,34 @@ fun AiProviderSetupSheet(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
-                    TextButton(
-                        onClick = {
-                            haptics.tick()
-                            val clipText = clipboard.getText()?.text.orEmpty()
-                            if (clipText.isNotBlank()) {
-                                bridgeReplyJson = clipText
-                                bridgeStatus = null
-                            } else {
-                                onShowNotice("Clipboard is empty")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (bridgeReplyJson.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    haptics.tick()
+                                    bridgeReplyJson = ""
+                                    bridgeStatus = null
+                                }
+                            ) {
+                                Text("Clear")
                             }
                         }
-                    ) {
-                        Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Paste")
+                        TextButton(
+                            onClick = {
+                                haptics.tick()
+                                val clipText = clipboard.getText()?.text.orEmpty()
+                                if (clipText.isNotBlank()) {
+                                    bridgeReplyJson = clipText
+                                    bridgeStatus = null
+                                } else {
+                                    onShowNotice("Clipboard is empty")
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Paste")
+                        }
                     }
                 }
 

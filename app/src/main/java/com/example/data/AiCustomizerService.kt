@@ -537,16 +537,6 @@ class AiCustomizerService(
         }
     }
 
-    private fun normalizeQuotes(input: String): String {
-        return input
-            .replace('\u201C', '"')
-            .replace('\u201D', '"')
-            .replace('\u2018', '\'')
-            .replace('\u2019', '\'')
-            .replace("\uFEFF", "")
-            .trim()
-    }
-
     private fun tryParseJsonRoot(candidate: String): JSONObject? {
         val text = candidate.trim()
         if (text.isEmpty()) return null
@@ -562,83 +552,88 @@ class AiCustomizerService(
         return null
     }
 
-    private fun findBalancedJsonCandidates(text: String): List<String> {
-        val candidates = mutableListOf<String>()
-        var i = 0
-        while (i < text.length) {
-            val ch = text[i]
-            if (ch == '{' || ch == '[') {
-                val openChar = ch
-                val closeChar = if (ch == '{') '}' else ']'
-                var depth = 0
-                var inString = false
-                var escaped = false
-                var j = i
-                while (j < text.length) {
-                    val c = text[j]
-                    if (inString) {
-                        if (escaped) {
-                            escaped = false
-                        } else if (c == '\\') {
-                            escaped = true
-                        } else if (c == '"') {
-                            inString = false
-                        }
-                    } else {
-                        when (c) {
-                            '"' -> inString = true
-                            openChar -> depth++
-                            closeChar -> {
-                                depth--
-                                if (depth == 0) {
-                                    candidates.add(text.substring(i, j + 1))
-                                    i = j
-                                    break
-                                }
-                            }
-                        }
-                    }
-                    j++
+    private fun unwrapRootEnvelope(root: JSONObject, depth: Int = 0): JSONObject {
+        if (depth >= 3) return root
+        if (hasDirectActionKeys(root)) return root
+        val wrapperKeys = listOf(
+            "response", "result", "data", "output", "payload",
+            "chronosync", "plan", "update", "updates", "body", "content"
+        )
+        for (wk in wrapperKeys) {
+            if (!root.has(wk) || root.isNull(wk)) continue
+            val nestedObj = root.optJSONObject(wk)
+            if (nestedObj != null) {
+                return unwrapRootEnvelope(nestedObj, depth + 1)
+            }
+            val nestedArr = root.optJSONArray(wk)
+            if (nestedArr != null) {
+                return JSONObject()
+                    .put("reply", root.optString("reply", "Applied AI actions."))
+                    .put("actions", nestedArr)
+            }
+            val nestedStr = root.optString(wk, "").trim()
+            if (nestedStr.startsWith("{") || nestedStr.startsWith("[")) {
+                val parsedNested = tryParseJsonRoot(AiJsonSanitizer.sanitizeJsonPayload(nestedStr))
+                if (parsedNested != null) {
+                    return unwrapRootEnvelope(parsedNested, depth + 1)
                 }
             }
-            i++
         }
-        return candidates
+        return root
     }
 
-    private fun extractJsonObjectStrict(raw: String): JSONObject? {
-        val normalized = normalizeQuotes(raw)
-        tryParseJsonRoot(normalized)?.let { return it }
-
-        // 1. Check markdown code blocks anywhere inside prose (e.g. "Here is the JSON:\n```json ... ```")
-        val fenceRegex = Regex("```(?:json|JSON)?\\s*([\\s\\S]*?)```")
-        val fenceMatches = fenceRegex.findAll(normalized).map { it.groupValues[1].trim() }.toList()
-        val parsedFences = fenceMatches.mapNotNull { tryParseJsonRoot(it) }
-        parsedFences.firstOrNull { hasActionPayload(it) }?.let { return it }
-        parsedFences.firstOrNull()?.let { return it }
-
-        // 2. Scan balanced JSON objects/arrays in the text
-        val balanced = findBalancedJsonCandidates(normalized).mapNotNull { tryParseJsonRoot(it) }
-        balanced.firstOrNull { hasActionPayload(it) }?.let { return it }
-        balanced.firstOrNull()?.let { return it }
-
-        // 3. Final fallback: outermost braces
-        val start = normalized.indexOf('{')
-        val end = normalized.lastIndexOf('}')
-        if (start >= 0 && end > start) {
-            tryParseJsonRoot(normalized.substring(start, end + 1))?.let { return it }
-        }
-        return null
-    }
-
-    private fun hasActionPayload(obj: JSONObject): Boolean {
+    private fun hasDirectActionKeys(obj: JSONObject): Boolean {
         return obj.has("actions") ||
             obj.has("changes") ||
             obj.has("commands") ||
             obj.has("operations") ||
+            obj.has("steps") ||
+            obj.has("mutations") ||
             obj.has("schedules") ||
+            obj.has("schedule") ||
             obj.has("items") ||
-            obj.has("type")
+            obj.has("events") ||
+            obj.has("tasks") ||
+            obj.has("timetable") ||
+            obj.has("classes") ||
+            obj.has("tags") ||
+            obj.has("customTags") ||
+            obj.has("custom_tags") ||
+            obj.has("alarms") ||
+            obj.has("timers") ||
+            obj.has("schedulesByTag") ||
+            obj.has("type") ||
+            obj.has("action") ||
+            obj.has("op") ||
+            obj.has("operation") ||
+            obj.has("command")
+    }
+
+    private fun extractJsonObjectStrict(raw: String): JSONObject? {
+        val candidates = AiJsonSanitizer.extractCandidates(raw)
+        if (candidates.isEmpty()) return null
+
+        val parsedRoots = candidates.mapNotNull { candidate ->
+            tryParseJsonRoot(candidate)?.let { unwrapRootEnvelope(it) }
+        }
+        if (parsedRoots.isEmpty()) return null
+
+        // Prefer the candidate that actually yields the most executable actions
+        var bestRoot: JSONObject? = null
+        var bestActionCount = -1
+        for (root in parsedRoots) {
+            val count = runCatching {
+                parseStructuredResponseFromRoot(root, "External AI").actions.size
+            }.getOrDefault(0)
+            if (count > bestActionCount) {
+                bestActionCount = count
+                bestRoot = root
+            }
+        }
+        if (bestRoot != null && bestActionCount > 0) return bestRoot
+
+        parsedRoots.firstOrNull { hasDirectActionKeys(it) }?.let { return it }
+        return parsedRoots.first()
     }
 
     private fun extractJsonObject(raw: String): JSONObject {
@@ -652,7 +647,8 @@ class AiCustomizerService(
         return parseStructuredResponseFromRoot(root, providerLabel)
     }
 
-    private fun parseStructuredResponseFromRoot(root: JSONObject, providerLabel: String): AiCustomizerResult {
+    private fun parseStructuredResponseFromRoot(rawRoot: JSONObject, providerLabel: String): AiCustomizerResult {
+        val root = unwrapRootEnvelope(rawRoot)
         val reply = root.optString("reply").ifBlank {
             root.optString("message").ifBlank {
                 root.optString("summary", "Done! Your request has been processed.")
@@ -660,57 +656,203 @@ class AiCustomizerService(
         }
         val parsedActions = mutableListOf<AiActionInstruction>()
 
-        // Support single action object pasted directly (e.g. {"type":"ADD_SCHEDULE", ...})
-        if (root.has("type") && !root.has("actions")) {
+        val actionListKeys = listOf("actions", "changes", "commands", "operations", "steps", "mutations")
+        var hasActionContainer = false
+        for (key in actionListKeys) {
+            val arr = root.optJSONArray(key)
+            if (arr != null) {
+                hasActionContainer = true
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    parseActionObject(obj, parsedActions)
+                }
+                break
+            }
+            val singleActionObj = root.optJSONObject(key)
+            if (singleActionObj != null) {
+                hasActionContainer = true
+                parseActionObject(singleActionObj, parsedActions)
+                break
+            }
+        }
+
+        // Support single action object pasted directly (e.g. {"type":"ADD_SCHEDULE",...} or {"action":"CREATE_TAG",...})
+        val hasSingleActionType = listOf("type", "action", "op", "operation", "command").any {
+            root.optString(it, "").isNotBlank()
+        }
+        if (!hasActionContainer && hasSingleActionType) {
             parseActionObject(root, parsedActions)
         }
 
-        // Standard "actions" array (plus common aliases external AIs sometimes emit)
-        val actionsArr = root.optJSONArray("actions")
-            ?: root.optJSONArray("changes")
-            ?: root.optJSONArray("commands")
-            ?: root.optJSONArray("operations")
-        if (actionsArr != null) {
-            for (i in 0 until actionsArr.length()) {
-                val obj = actionsArr.optJSONObject(i) ?: continue
-                parseActionObject(obj, parsedActions)
-            }
-        }
-
-        // Top-level "tags" array shorthand
-        root.optJSONArray("tags")?.let { tagsArr ->
-            for (i in 0 until tagsArr.length()) {
-                val tagObj = tagsArr.optJSONObject(i) ?: continue
-                val merged = JSONObject(tagObj.toString()).apply {
-                    if (!has("type")) put("type", "CREATE_TAG")
-                }
-                parseActionObject(merged, parsedActions)
-            }
-        }
-
-        // Top-level "schedules" / "items" array shorthand
-        val topSchedules = root.optJSONArray("schedules") ?: root.optJSONArray("items")
-        if (topSchedules != null) {
-            val defaultTag = firstNonBlankString(root, "tagId", "tag_id", "tagName", "tag_name", "tag", "category")
-            for (i in 0 until topSchedules.length()) {
-                val schedObj = topSchedules.optJSONObject(i) ?: continue
-                val merged = JSONObject(schedObj.toString()).apply {
-                    if (!has("type")) put("type", "ADD_SCHEDULE")
-                    if (defaultTag.isNotBlank() && firstNonBlankString(this, "tagId", "tag_id", "tagName", "tag_name", "tag", "category").isBlank()) {
-                        put("tagId", defaultTag)
+        // Top-level "tags" / "customTags" array or single object shorthand (also handles nested schedules inside a tag)
+        val tagKeys = listOf("tags", "customTags", "custom_tags")
+        for (tk in tagKeys) {
+            val tagsArr = root.optJSONArray(tk)
+            if (tagsArr != null) {
+                for (i in 0 until tagsArr.length()) {
+                    val tagObj = tagsArr.optJSONObject(i)
+                    if (tagObj != null) {
+                        parseTagShorthandObject(tagObj, parsedActions)
+                    } else {
+                        val tagNameStr = tagsArr.optString(i, "").trim()
+                        if (tagNameStr.isNotEmpty()) {
+                            parsedActions.add(AiActionInstruction(type = "CREATE_TAG", title = tagNameStr))
+                        }
                     }
                 }
-                parseActionObject(merged, parsedActions)
+            } else {
+                root.optJSONObject(tk)?.let { parseTagShorthandObject(it, parsedActions) }
             }
+        }
+
+        // Top-level "schedules" / "schedule" / "items" / "events" / "tasks" / "timetable" / "classes" shorthand
+        val defaultTag = extractTagNameOrId(root)
+        val scheduleKeys = listOf("schedules", "schedule", "items", "events", "tasks", "timetable", "classes")
+        for (sk in scheduleKeys) {
+            val arr = root.optJSONArray(sk)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val schedObj = arr.optJSONObject(i) ?: continue
+                    parseScheduleShorthandObject(schedObj, defaultTag, parsedActions)
+                }
+            } else {
+                val singleSched = root.optJSONObject(sk)
+                if (singleSched != null && !hasSingleActionType) {
+                    parseScheduleShorthandObject(singleSched, defaultTag, parsedActions)
+                }
+            }
+        }
+
+        // Top-level "alarms" / "alarm" shorthand
+        listOf("alarms", "alarm").forEach { ak ->
+            val arr = root.optJSONArray(ak)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val merged = JSONObject(obj.toString()).apply { if (!has("type")) put("type", "ADD_ALARM") }
+                    parseActionObject(merged, parsedActions)
+                }
+            } else {
+                root.optJSONObject(ak)?.let { obj ->
+                    val merged = JSONObject(obj.toString()).apply { if (!has("type")) put("type", "ADD_ALARM") }
+                    parseActionObject(merged, parsedActions)
+                }
+            }
+        }
+
+        // Top-level "timers" / "timer" shorthand
+        listOf("timers", "timer").forEach { tk ->
+            val arr = root.optJSONArray(tk)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val merged = JSONObject(obj.toString()).apply { if (!has("type")) put("type", "ADD_TIMER") }
+                    parseActionObject(merged, parsedActions)
+                }
+            } else {
+                root.optJSONObject(tk)?.let { obj ->
+                    val merged = JSONObject(obj.toString()).apply { if (!has("type")) put("type", "ADD_TIMER") }
+                    parseActionObject(merged, parsedActions)
+                }
+            }
+        }
+
+        // Map-of-tag-to-schedules shorthand: {"schedulesByTag":{"DSTLPUT":[...]}} or {"DSTLPUT":[{...}]}
+        val byTagObj = root.optJSONObject("schedulesByTag") ?: root.optJSONObject("schedules_by_tag")
+        if (byTagObj != null) {
+            parseTagGroupedScheduleMap(byTagObj, parsedActions)
+        } else if (parsedActions.isEmpty()) {
+            parseTagGroupedScheduleMap(root, parsedActions)
+        }
+
+        // Last-resort single schedule object without explicit type (e.g. {"title":"Math","tag":"DSTLPUT","time":"9:00 AM"})
+        if (parsedActions.isEmpty() && firstNonBlankString(root, "title", "name", "subject", "event", "task").isNotBlank()) {
+            val merged = JSONObject(root.toString()).apply { put("type", "ADD_SCHEDULE") }
+            parseActionObject(merged, parsedActions)
         }
 
         return AiCustomizerResult(reply = reply, actions = parsedActions, providerUsed = providerLabel)
     }
 
+    private fun parseTagShorthandObject(tagObj: JSONObject, out: MutableList<AiActionInstruction>) {
+        val merged = JSONObject(tagObj.toString()).apply {
+            if (!has("type")) put("type", "CREATE_TAG")
+        }
+        parseActionObject(merged, out)
+        val tagLabel = firstNonBlankString(tagObj, "name", "title", "tagName", "tag_name", "id", "tagId")
+        val nestedScheds = tagObj.optJSONArray("schedules")
+            ?: tagObj.optJSONArray("items")
+            ?: tagObj.optJSONArray("events")
+            ?: tagObj.optJSONArray("tasks")
+        if (nestedScheds != null) {
+            for (j in 0 until nestedScheds.length()) {
+                val schedObj = nestedScheds.optJSONObject(j) ?: continue
+                parseScheduleShorthandObject(schedObj, tagLabel, out)
+            }
+        }
+    }
+
+    private fun parseScheduleShorthandObject(
+        schedObj: JSONObject,
+        defaultTag: String,
+        out: MutableList<AiActionInstruction>
+    ) {
+        val merged = JSONObject(schedObj.toString()).apply {
+            if (!has("type")) put("type", "ADD_SCHEDULE")
+            if (defaultTag.isNotBlank() && extractTagNameOrId(this).isBlank()) {
+                put("tagId", defaultTag)
+            }
+        }
+        parseActionObject(merged, out)
+    }
+
+    private fun parseTagGroupedScheduleMap(mapObj: JSONObject, out: MutableList<AiActionInstruction>) {
+        val reserved = setOf(
+            "reply", "message", "summary", "actions", "changes", "commands", "operations",
+            "steps", "mutations", "tags", "customTags", "custom_tags", "schedules",
+            "schedule", "items", "events", "tasks", "alarms", "timers", "settings"
+        )
+        val keys = mapObj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key.lowercase() in reserved) continue
+            val arr = mapObj.optJSONArray(key) ?: continue
+            var foundScheduleObj = false
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (firstNonBlankString(item, "title", "name", "subject", "event", "task", "label").isNotBlank()) {
+                    if (!foundScheduleObj) {
+                        foundScheduleObj = true
+                        out.add(AiActionInstruction(type = "CREATE_TAG", title = key.trim()))
+                    }
+                    parseScheduleShorthandObject(item, key.trim(), out)
+                }
+            }
+        }
+    }
+
+    private fun extractTagNameOrId(obj: JSONObject): String {
+        val direct = firstNonBlankString(
+            obj,
+            "tagId", "tag_id", "tagName", "tag_name", "tag",
+            "category", "section", "list", "customTag", "custom_tag", "scheduleTag"
+        )
+        if (direct.isNotBlank()) return direct
+        for (nestedKey in listOf("tag", "customTag", "custom_tag", "category")) {
+            val nested = obj.optJSONObject(nestedKey) ?: continue
+            val extracted = firstNonBlankString(nested, "id", "tagId", "name", "title", "label")
+            if (extracted.isNotBlank()) return extracted
+        }
+        return ""
+    }
+
     private fun parseActionObject(rawObj: JSONObject, out: MutableList<AiActionInstruction>) {
-        // Merge nested wrapper objects (payload / data / params / schedule / item / tag / alarm / timer)
+        // Extract tagId from nested tag objects BEFORE flattening so nested {"tag":{"name":"DSTLPUT"}} isn't lost
+        val preExtractedTag = extractTagNameOrId(rawObj)
+
+        // Merge nested wrapper objects (payload / data / params / schedule / item / alarm / timer / settings)
         val obj = JSONObject(rawObj.toString())
-        val wrapperKeys = listOf("payload", "data", "params", "schedule", "item", "tag", "alarm", "timer", "settings")
+        val wrapperKeys = listOf("payload", "data", "params", "schedule", "item", "alarm", "timer", "settings")
         for (wk in wrapperKeys) {
             val nested = rawObj.optJSONObject(wk) ?: continue
             val keys = nested.keys()
@@ -721,6 +863,19 @@ class AiCustomizerService(
                 }
             }
         }
+        // Only flatten nested "tag" object for CREATE_TAG / DELETE_TAG actions
+        val rawTypeProbe = firstNonBlankString(obj, "type", "action", "op", "operation", "command").uppercase()
+        if (rawTypeProbe.contains("TAG")) {
+            rawObj.optJSONObject("tag")?.let { nestedTag ->
+                val keys = nestedTag.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (!obj.has(k) || obj.isNull(k)) {
+                        obj.put(k, nestedTag.get(k))
+                    }
+                }
+            }
+        }
 
         val rawType = firstNonBlankString(obj, "type", "action", "op", "operation", "command")
             .uppercase()
@@ -728,14 +883,17 @@ class AiCustomizerService(
             .replace(' ', '_')
 
         // Unpack bulk schedule arrays inside a single action (e.g. {"type":"ADD_SCHEDULES","items":[...]})
-        val nestedList = obj.optJSONArray("schedules") ?: obj.optJSONArray("items")
-        if (nestedList != null && (rawType.contains("SCHEDULE") || rawType.isBlank())) {
-            val parentTag = firstNonBlankString(obj, "tagId", "tag_id", "tagName", "tag_name", "tag", "category", "section")
+        val nestedList = obj.optJSONArray("schedules")
+            ?: obj.optJSONArray("items")
+            ?: obj.optJSONArray("events")
+            ?: obj.optJSONArray("tasks")
+        if (nestedList != null && (rawType.contains("SCHEDULE") || rawType.contains("TASK") || rawType.contains("EVENT") || rawType.isBlank())) {
+            val parentTag = preExtractedTag.ifBlank { extractTagNameOrId(obj) }
             for (i in 0 until nestedList.length()) {
                 val child = nestedList.optJSONObject(i) ?: continue
                 val mergedChild = JSONObject(child.toString()).apply {
                     if (!has("type")) put("type", "ADD_SCHEDULE")
-                    if (parentTag.isNotBlank() && firstNonBlankString(this, "tagId", "tag_id", "tagName", "tag_name", "tag", "category").isBlank()) {
+                    if (parentTag.isNotBlank() && extractTagNameOrId(this).isBlank()) {
                         put("tagId", parentTag)
                     }
                 }
@@ -753,7 +911,7 @@ class AiCustomizerService(
         }
         val matchTitle = firstNonBlankString(obj, "matchTitle", "match_title", "oldTitle", "old_title", "targetTitle", "target", "find")
         val notes = firstNonBlankString(obj, "notes", "description", "details", "desc", "note", "subtitle")
-        val tagId = firstNonBlankString(obj, "tagId", "tag_id", "tagName", "tag_name", "tag", "category", "section", "list", "customTag", "scheduleTag")
+        val tagId = preExtractedTag.ifBlank { extractTagNameOrId(obj) }
 
         val parsedTime = parseTimeMinutesFlexible(obj)
         var parsedDurationMin = parseDurationMinutesFlexible(obj)
@@ -786,12 +944,23 @@ class AiCustomizerService(
                     else -> null
                 }
             }
+            ?: when (rawType) {
+                "ENABLE_DARK_MODE" -> true
+                "DISABLE_DARK_MODE" -> false
+                else -> null
+            }
+
+        val effectiveMatchTitle = if (matchTitle.isBlank() && rawType in setOf("DELETE_ALL_ALARMS", "CLEAR_ALARMS")) {
+            "ALL"
+        } else {
+            matchTitle
+        }
 
         out.add(
             AiActionInstruction(
                 type = canonicalType,
                 title = title,
-                matchTitle = matchTitle,
+                matchTitle = effectiveMatchTitle,
                 notes = notes,
                 tagId = tagId,
                 timeMinutes = parsedTime,
@@ -817,37 +986,43 @@ class AiCustomizerService(
     private fun normalizeActionType(rawType: String, obj: JSONObject): String {
         return when (rawType) {
             "ADD_SCHEDULE", "CREATE_SCHEDULE", "ADD_SCHEDULE_ITEM", "CREATE_SCHEDULE_ITEM",
-            "NEW_SCHEDULE", "ADD_EVENT", "ADD_ITEM", "SCHEDULE_ADD" -> "ADD_SCHEDULE"
+            "NEW_SCHEDULE", "ADD_EVENT", "CREATE_EVENT", "ADD_TASK", "CREATE_TASK",
+            "ADD_ITEM", "CREATE_ITEM", "SCHEDULE_ADD", "SCHEDULE_ITEM", "INSERT_SCHEDULE" -> "ADD_SCHEDULE"
 
             "UPDATE_SCHEDULE", "EDIT_SCHEDULE", "MODIFY_SCHEDULE", "CHANGE_SCHEDULE",
-            "UPDATE_SCHEDULE_ITEM", "EDIT_SCHEDULE_ITEM" -> "UPDATE_SCHEDULE"
+            "UPDATE_SCHEDULE_ITEM", "EDIT_SCHEDULE_ITEM", "UPDATE_ITEM", "EDIT_ITEM",
+            "UPDATE_TASK", "EDIT_TASK", "RESCHEDULE" -> "UPDATE_SCHEDULE"
 
-            "DELETE_SCHEDULE", "REMOVE_SCHEDULE", "DELETE_SCHEDULE_ITEM", "REMOVE_SCHEDULE_ITEM" -> "DELETE_SCHEDULE"
+            "DELETE_SCHEDULE", "REMOVE_SCHEDULE", "DELETE_SCHEDULE_ITEM", "REMOVE_SCHEDULE_ITEM",
+            "DELETE_ITEM", "REMOVE_ITEM", "DELETE_TASK", "REMOVE_TASK" -> "DELETE_SCHEDULE"
 
             "DELETE_ALL_SCHEDULES_IN_TAG", "CLEAR_SCHEDULES", "CLEAR_TAG_SCHEDULES",
-            "DELETE_ALL_SCHEDULES", "CLEAR_SCHEDULE", "CLEAR_TAG" -> "DELETE_ALL_SCHEDULES_IN_TAG"
+            "DELETE_ALL_SCHEDULES", "CLEAR_ALL_SCHEDULES", "CLEAR_SCHEDULE", "CLEAR_TAG",
+            "REMOVE_ALL_SCHEDULES", "WIPE_TAG" -> "DELETE_ALL_SCHEDULES_IN_TAG"
 
             "SET_SECTION_COLOR", "SET_COLOR", "CHANGE_COLOR", "UPDATE_COLOR", "UPDATE_SECTION_COLOR" -> "SET_SECTION_COLOR"
 
-            "SET_THEME", "CHANGE_THEME", "UPDATE_THEME", "TOGGLE_THEME", "SET_DARK_MODE" -> "SET_THEME"
+            "SET_THEME", "CHANGE_THEME", "UPDATE_THEME", "TOGGLE_THEME",
+            "SET_DARK_MODE", "SET_DARK_THEME", "ENABLE_DARK_MODE", "DISABLE_DARK_MODE" -> "SET_THEME"
 
             "ADD_ALARM", "CREATE_ALARM", "SET_ALARM", "NEW_ALARM" -> "ADD_ALARM"
-            "UPDATE_ALARM", "EDIT_ALARM", "MODIFY_ALARM" -> "UPDATE_ALARM"
-            "DELETE_ALARM", "REMOVE_ALARM", "CLEAR_ALARMS" -> "DELETE_ALARM"
+            "UPDATE_ALARM", "EDIT_ALARM", "MODIFY_ALARM", "TOGGLE_ALARM" -> "UPDATE_ALARM"
+            "DELETE_ALARM", "REMOVE_ALARM", "CLEAR_ALARMS", "DELETE_ALL_ALARMS" -> "DELETE_ALARM"
 
             "ADD_TIMER", "CREATE_TIMER", "SET_TIMER", "NEW_TIMER" -> "ADD_TIMER"
             "DELETE_TIMER", "REMOVE_TIMER" -> "DELETE_TIMER"
 
-            "CREATE_TAG", "ADD_TAG", "NEW_TAG", "CREATE_CUSTOM_TAG", "ADD_CUSTOM_TAG", "SET_TAG" -> "CREATE_TAG"
+            "CREATE_TAG", "ADD_TAG", "NEW_TAG", "CREATE_CUSTOM_TAG", "ADD_CUSTOM_TAG",
+            "NEW_CUSTOM_TAG", "CREATE_CATEGORY", "ADD_CATEGORY", "SET_TAG" -> "CREATE_TAG"
             "DELETE_TAG", "REMOVE_TAG", "DELETE_CUSTOM_TAG", "REMOVE_CUSTOM_TAG" -> "DELETE_TAG"
 
-            "UPDATE_AUTO_SETTINGS", "UPDATE_SETTINGS", "SET_SETTINGS", "UPDATE_PREFERENCES" -> "UPDATE_AUTO_SETTINGS"
+            "UPDATE_AUTO_SETTINGS", "UPDATE_SETTINGS", "SET_SETTINGS", "UPDATE_PREFERENCES", "SET_PREFERENCES" -> "UPDATE_AUTO_SETTINGS"
             "SYNC_ALARMS_FROM_SCHEDULES", "SYNC_ALARMS", "AUTO_SET_ALARMS" -> "SYNC_ALARMS_FROM_SCHEDULES"
             "SYNC_TIMERS_FROM_SCHEDULES", "SYNC_TIMERS", "AUTO_SET_TIMERS" -> "SYNC_TIMERS_FROM_SCHEDULES"
 
             else -> {
                 // Infer ADD_SCHEDULE if object looks like a schedule item without an explicit type
-                if (rawType.isBlank() && firstNonBlankString(obj, "title", "name", "subject", "event").isNotBlank()) {
+                if (rawType.isBlank() && firstNonBlankString(obj, "title", "name", "subject", "event", "task").isNotBlank()) {
                     "ADD_SCHEDULE"
                 } else {
                     rawType
@@ -916,13 +1091,14 @@ class AiCustomizerService(
                 }
             }
         }
-        val stringKeys = arrayOf("time", "startTime", "start_time", "at", "timeRange", "slot")
+        val stringKeys = arrayOf("time", "startTime", "start_time", "start", "from", "begin", "at", "timeRange", "slot")
         for (k in stringKeys) {
             if (obj.has(k) && !obj.isNull(k)) {
                 val raw = obj.opt(k)
                 if (raw is Number && raw.toLong() in 0L..1439L) return raw.toLong()
                 if (raw is String) {
-                    val startPart = raw.split("-", "–", "—", " to ").firstOrNull().orEmpty()
+                    val startPart = raw.split(Regex("""\s*(?:-|–|—|\bto\b)\s*""", RegexOption.IGNORE_CASE))
+                        .firstOrNull().orEmpty()
                     val parsed = parseTimeStringToMinutes(startPart)
                     if (parsed in 0L..1439L) return parsed
                 }
@@ -937,11 +1113,12 @@ class AiCustomizerService(
         cleaned.toLongOrNull()?.let { num ->
             return if (num in 0L..1439L) num else -1L
         }
-        val regex = Regex("""(\d{1,2})(?::(\d{2}))?\s*(am|pm)?""")
+        if (cleaned.startsWith("24:00")) return 1439L
+        val regex = Regex("""(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*(a\.?m\.?|p\.?m\.?)?""")
         val match = regex.find(cleaned) ?: return -1L
         var hour = match.groupValues[1].toIntOrNull() ?: return -1L
         val minute = match.groupValues[2].toIntOrNull() ?: 0
-        val meridiem = match.groupValues[3]
+        val meridiem = match.groupValues[3].replace(".", "")
         if (minute !in 0..59) return -1L
         if (meridiem.isNotEmpty()) {
             if (hour !in 1..12) return -1L
@@ -955,7 +1132,7 @@ class AiCustomizerService(
 
     private fun parseRangeDurationMinutes(raw: String): Long {
         if (raw.isBlank()) return -1L
-        val parts = raw.split(Regex("""\s*(?:-|–|—|\bto\b)\s*"""))
+        val parts = raw.split(Regex("""\s*(?:-|–|—|\bto\b)\s*""", RegexOption.IGNORE_CASE))
         if (parts.size < 2) return -1L
         val start = parseTimeStringToMinutes(parts[0])
         val end = parseTimeStringToMinutes(parts[1])

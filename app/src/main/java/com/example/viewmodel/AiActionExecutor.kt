@@ -64,10 +64,14 @@ object AiActionExecutor {
         var tagOnlyFocusId: String? = null
         var scheduleFocusTagId: String? = null
 
-        // Execute CREATE_TAG actions first so subsequent ADD_SCHEDULE / UPDATE_SCHEDULE
-        // always resolve to the created custom tag even if the AI emitted them in reverse order.
-        val orderedActions = actions.filter { it.type == "CREATE_TAG" } +
-            actions.filter { it.type != "CREATE_TAG" }
+        // Execute CREATE_TAG actions before schedule actions so ADD_SCHEDULE / UPDATE_SCHEDULE
+        // always resolve to the created custom tag, while preserving any DELETE_TAG that comes first.
+        val hasDeleteTag = actions.any { it.type == "DELETE_TAG" }
+        val orderedActions = if (hasDeleteTag) {
+            actions
+        } else {
+            actions.filter { it.type == "CREATE_TAG" } + actions.filter { it.type != "CREATE_TAG" }
+        }
 
         for (action in orderedActions) {
             when (action.type) {
@@ -108,7 +112,7 @@ object AiActionExecutor {
                                 val type = if (isPerm) "Permanent" else "${durHours}h"
                                 summary.add("Created $type tag $tagName")
                             }.onFailure { err ->
-                                Log.w(EXEC_TAG, "CREATE_TAG failed for $tagName", err)
+                                runCatching { Log.w(EXEC_TAG, "CREATE_TAG failed for $tagName", err) }
                                 failures.add("Tag \"$tagName\": ${err.localizedMessage ?: "save failed"}")
                             }
                         }
@@ -164,7 +168,7 @@ object AiActionExecutor {
                             val tagLabel = BuiltInTags.displayName(resolvedTagId, tags)
                             summary.add("Added $title ($tagLabel, ${formatTime12h(timeMin)})$tempNote")
                         }.onFailure { err ->
-                            Log.w(EXEC_TAG, "ADD_SCHEDULE failed for $title", err)
+                            runCatching { Log.w(EXEC_TAG, "ADD_SCHEDULE failed for $title", err) }
                             failures.add("Schedule \"$title\": ${err.localizedMessage ?: "save failed"}")
                         }
                     }
@@ -204,7 +208,7 @@ object AiActionExecutor {
                             val timeNote = if (action.timeMinutes in 0L..1439L) " -> ${formatTime12h(action.timeMinutes)}" else ""
                             summary.add("Updated ${target.title}$timeNote")
                         }.onFailure { err ->
-                            Log.w(EXEC_TAG, "UPDATE_SCHEDULE failed for ${target.title}", err)
+                            runCatching { Log.w(EXEC_TAG, "UPDATE_SCHEDULE failed for ${target.title}", err) }
                             failures.add("Update \"${target.title}\": ${err.localizedMessage ?: "failed"}")
                         }
                     } else if (action.title.isNotBlank()) {
@@ -274,10 +278,16 @@ object AiActionExecutor {
                     )
                     if (resolvedTagId != null) {
                         val matching = schedules.filter { it.tagId == resolvedTagId }
-                        if (matching.isNotEmpty() && repository.deleteAllSchedulesInTag(matching).isSuccess) {
-                            val tagName = BuiltInTags.displayName(resolvedTagId, tags)
-                            schedules.removeAll { it.tagId == resolvedTagId }
-                            summary.add("Cleared ${matching.size} item(s) in $tagName")
+                        val tagName = BuiltInTags.displayName(resolvedTagId, tags)
+                        if (matching.isEmpty()) {
+                            summary.add("$tagName is already empty")
+                        } else {
+                            repository.deleteAllSchedulesInTag(matching).onSuccess {
+                                schedules.removeAll { it.tagId == resolvedTagId }
+                                summary.add("Cleared ${matching.size} item(s) in $tagName")
+                            }.onFailure { err ->
+                                failures.add("Clear $tagName: ${err.localizedMessage ?: "failed"}")
+                            }
                         }
                     }
                 }
@@ -460,6 +470,8 @@ object AiActionExecutor {
                     }
                     if (createdCount > 0) {
                         summary.add("Synced $createdCount schedule alarm(s)")
+                    } else {
+                        summary.add("Schedule alarms already up to date")
                     }
                 }
 
@@ -483,6 +495,8 @@ object AiActionExecutor {
                     }
                     if (createdCount > 0) {
                         summary.add("Synced $createdCount schedule timer(s)")
+                    } else {
+                        summary.add("Schedule timers already up to date")
                     }
                 }
             }
@@ -590,7 +604,7 @@ object AiActionExecutor {
                 newId
             },
             onFailure = { err ->
-                Log.w(EXEC_TAG, "Auto-creating tag $cleanName failed", err)
+                runCatching { Log.w(EXEC_TAG, "Auto-creating tag $cleanName failed", err) }
                 failures.add("Could not create tag \"$cleanName\": ${err.localizedMessage ?: "failed"}")
                 defaultCustomTagId ?: BuiltInTags.COLLEGE
             }
