@@ -202,16 +202,21 @@ class ChronoRepository(
                 draft.expiresAtMillis > 0L -> draft.expiresAtMillis
                 else -> System.currentTimeMillis() + (safeTempHours * 3_600_000L)
             }
+            val cleanNotes = draft.notes.trim().take(1000)
+            val cleanTagId = draft.tagId.trim().take(64).ifEmpty { BuiltInTags.COLLEGE }
+            val safeTime = draft.timeMinutes.coerceIn(0L, 1439L)
+            val safeDuration = draft.durationMinutes.coerceIn(1L, 1440L)
+            val safeOrder = sortOrder.coerceIn(0L, 100000L)
             val payload = mapOf(
                 "title" to cleanTitle,
-                "notes" to draft.notes.trim().take(1000),
-                "tagId" to draft.tagId.trim().take(64).ifEmpty { BuiltInTags.COLLEGE },
-                "timeMinutes" to draft.timeMinutes.coerceIn(0L, 1439L),
-                "durationMinutes" to draft.durationMinutes.coerceIn(1L, 1440L),
+                "notes" to cleanNotes,
+                "tagId" to cleanTagId,
+                "timeMinutes" to safeTime,
+                "durationMinutes" to safeDuration,
                 "enabled" to draft.enabled,
                 "autoAlarm" to draft.autoAlarm,
                 "autoTimer" to draft.autoTimer,
-                "sortOrder" to sortOrder.coerceIn(0L, 100000L),
+                "sortOrder" to safeOrder,
                 "completedDate" to "",
                 "permanent" to draft.permanent,
                 "expiresAtMillis" to expiresAt,
@@ -219,7 +224,31 @@ class ChronoRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
+            try {
+                docRef.set(payload).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e
+                val compatNotes = if (draft.permanent) {
+                    cleanNotes
+                } else {
+                    val tempSuffix = "[Temp ${safeTempHours}h]"
+                    if (cleanNotes.isBlank()) tempSuffix else "$cleanNotes $tempSuffix".take(1000)
+                }
+                val corePayload = mapOf(
+                    "title" to cleanTitle,
+                    "notes" to compatNotes,
+                    "tagId" to cleanTagId,
+                    "timeMinutes" to safeTime,
+                    "durationMinutes" to safeDuration,
+                    "enabled" to draft.enabled,
+                    "autoAlarm" to draft.autoAlarm,
+                    "autoTimer" to draft.autoTimer,
+                    "sortOrder" to safeOrder,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(corePayload).await()
+            }
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -236,8 +265,8 @@ class ChronoRepository(
             val validDrafts = drafts.filter { it.title.trim().isNotEmpty() }
             require(validDrafts.isNotEmpty()) { "Add at least one schedule item with a title" }
             path = "users/$uid/schedules"
-            val batch = db.batch()
             val nowMs = System.currentTimeMillis()
+            val fullBatch = db.batch()
             validDrafts.forEachIndexed { idx, draft ->
                 val docRef = userRoot(uid).collection("schedules").document()
                 val safeTempHours = if (draft.permanent) 0L else draft.tempDurationHours.coerceIn(1L, 87600L)
@@ -263,9 +292,40 @@ class ChronoRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                batch.set(docRef, payload)
+                fullBatch.set(docRef, payload)
             }
-            batch.commit().await()
+            try {
+                fullBatch.commit().await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e
+                val compatBatch = db.batch()
+                validDrafts.forEachIndexed { idx, draft ->
+                    val docRef = userRoot(uid).collection("schedules").document()
+                    val cleanNotes = draft.notes.trim().take(1000)
+                    val safeTempHours = if (draft.permanent) 0L else draft.tempDurationHours.coerceIn(1L, 87600L)
+                    val compatNotes = if (draft.permanent) {
+                        cleanNotes
+                    } else {
+                        val tempSuffix = "[Temp ${safeTempHours}h]"
+                        if (cleanNotes.isBlank()) tempSuffix else "$cleanNotes $tempSuffix".take(1000)
+                    }
+                    val corePayload = mapOf(
+                        "title" to draft.title.trim().take(120),
+                        "notes" to compatNotes,
+                        "tagId" to draft.tagId.trim().take(64).ifEmpty { BuiltInTags.COLLEGE },
+                        "timeMinutes" to draft.timeMinutes.coerceIn(0L, 1439L),
+                        "durationMinutes" to draft.durationMinutes.coerceIn(1L, 1440L),
+                        "enabled" to draft.enabled,
+                        "autoAlarm" to draft.autoAlarm,
+                        "autoTimer" to draft.autoTimer,
+                        "sortOrder" to (startingOrder + idx).coerceIn(0L, 100000L),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    compatBatch.set(docRef, corePayload)
+                }
+                compatBatch.commit().await()
+            }
             Result.success(validDrafts.size)
         } catch (e: CancellationException) {
             throw e
@@ -328,7 +388,20 @@ class ChronoRepository(
                 }
             }
 
-            docRef.update(updates).await()
+            try {
+                docRef.update(updates).await()
+            } catch (e: FirebaseFirestoreException) {
+                val hasExtendedFields = updates.containsKey("permanent") ||
+                    updates.containsKey("durationHours") ||
+                    updates.containsKey("expiresAtMillis")
+                if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED || !hasExtendedFields) {
+                    throw e
+                }
+                val compatUpdates = updates.filterKeys {
+                    it != "permanent" && it != "durationHours" && it != "expiresAtMillis"
+                }
+                docRef.update(compatUpdates).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

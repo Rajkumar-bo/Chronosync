@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-chronosy-633ed9c1-dd59-45e1-9ce2-c2a4f4dc5b6e",
+      "database": "(default)",
       "rules": "firestore.rules"
     }
   ],
