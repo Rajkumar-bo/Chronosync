@@ -32,12 +32,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,6 +76,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.alarm.RingingAlertState
 import com.example.data.ActiveTimerRun
 import com.example.data.AlarmItem
 import com.example.data.AppPreferences
@@ -83,9 +86,12 @@ import com.example.data.UiState
 import com.example.data.formatDurationCompact
 import com.example.data.formatDurationSeconds
 import com.example.data.formatTime12h
+import com.example.data.todayDateKey
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
+import com.example.viewmodel.ScheduledMultiTimerPlanner
+import androidx.compose.ui.text.style.TextOverflow
 
 @Composable
 fun ClockScreen(
@@ -95,6 +101,9 @@ fun ClockScreen(
     timersState: UiState<List<TimerItem>>,
     schedulesState: UiState<List<ScheduleItem>>,
     activeTimers: List<ActiveTimerRun>,
+    scheduleAutoStartEnabled: Boolean,
+    nowSecondsOfDay: Long,
+    ringingAlert: RingingAlertState?,
     preferences: AppPreferences,
     notificationsGranted: Boolean,
     canScheduleExactAlarms: Boolean,
@@ -118,6 +127,8 @@ fun ClockScreen(
     onAddMinuteToActiveTimer: (String) -> Unit,
     onResetActiveTimer: (String) -> Unit,
     onDismissActiveTimer: (String) -> Unit,
+    onStopRinging: () -> Unit,
+    onTestTimerRing: () -> Unit,
     onUpdateAutoTimerEnabled: (Boolean) -> Unit,
     onToggleEarlyAlert: (Boolean) -> Unit,
     onTestEarlyAlert: () -> Unit,
@@ -296,9 +307,14 @@ fun ClockScreen(
         } else {
             TimersTabContent(
                 timersState = timersState,
+                schedules = schedules,
                 activeTimers = activeTimers,
-                preferences = preferences,
+                scheduleAutoStartEnabled = scheduleAutoStartEnabled,
+                nowSecondsOfDay = nowSecondsOfDay,
+                ringingAlert = ringingAlert,
+                canScheduleExactAlarms = canScheduleExactAlarms,
                 accentColor = sectionColors.timers,
+                onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 onAutoSetTimersFromSchedule = onAutoSetTimersFromSchedule,
                 onToggleTimerBatchSelection = onToggleTimerBatchSelection,
                 onStartSingleTimer = onStartSingleTimer,
@@ -309,6 +325,8 @@ fun ClockScreen(
                 onAddMinuteToActiveTimer = onAddMinuteToActiveTimer,
                 onResetActiveTimer = onResetActiveTimer,
                 onDismissActiveTimer = onDismissActiveTimer,
+                onStopRinging = onStopRinging,
+                onTestTimerRing = onTestTimerRing,
                 onUpdateAutoTimerEnabled = onUpdateAutoTimerEnabled
             )
         }
@@ -759,9 +777,14 @@ private fun AlarmsTabContent(
 @Composable
 private fun TimersTabContent(
     timersState: UiState<List<TimerItem>>,
+    schedules: List<ScheduleItem>,
     activeTimers: List<ActiveTimerRun>,
-    preferences: AppPreferences,
+    scheduleAutoStartEnabled: Boolean,
+    nowSecondsOfDay: Long,
+    ringingAlert: RingingAlertState?,
+    canScheduleExactAlarms: Boolean,
     accentColor: Color,
+    onOpenExactAlarmSettings: () -> Unit,
     onAutoSetTimersFromSchedule: () -> Unit,
     onToggleTimerBatchSelection: (TimerItem) -> Unit,
     onStartSingleTimer: (TimerItem) -> Unit,
@@ -772,35 +795,97 @@ private fun TimersTabContent(
     onAddMinuteToActiveTimer: (String) -> Unit,
     onResetActiveTimer: (String) -> Unit,
     onDismissActiveTimer: (String) -> Unit,
+    onStopRinging: () -> Unit,
+    onTestTimerRing: () -> Unit,
     onUpdateAutoTimerEnabled: (Boolean) -> Unit
 ) {
     val timers = (timersState as? UiState.Success)?.data.orEmpty()
+    val sortedTimers = remember(timers, schedules) {
+        ScheduledMultiTimerPlanner.sortTimersChronologically(timers, schedules)
+    }
+    val todayKey = remember(nowSecondsOfDay / 60L) { todayDateKey() }
+    val scheduledTimeline = remember(timers, schedules, scheduleAutoStartEnabled, todayKey) {
+        ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = timers,
+            schedules = schedules,
+            includeUnlinkedSchedules = scheduleAutoStartEnabled,
+            nowEpochMillis = System.currentTimeMillis(),
+            todayKey = todayKey
+        )
+    }
     val haptics = rememberChronoHaptics()
-    val selectedCount = timers.count { it.selectedForBatch }
+    val selectedCount = sortedTimers.count { it.selectedForBatch }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Live Running Simultaneous Timers Deck
+        if (!canScheduleExactAlarms) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Allow Exact Timer Ringing", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Enable exact alarms so 30-min timers ring on time even with screen off.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = onOpenExactAlarmSettings) {
+                            Text("Enable", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Running & Schedule-Armed Multi-Timers Deck
         if (activeTimers.isNotEmpty()) {
             item {
+                val runningCount = activeTimers.count { it.running && !it.finished }
+                val waitingCount = activeTimers.count { it.waitingForSchedule && !it.finished }
+                val headerText = when {
+                    runningCount > 0 && waitingCount > 0 ->
+                        "Multi-Timers: $runningCount Running • $waitingCount Scheduled"
+                    waitingCount > 0 ->
+                        "Scheduled Multi-Timers Waiting ($waitingCount)"
+                    else ->
+                        "Live Running Multi-Timers (${activeTimers.size})"
+                }
                 Text(
-                    text = "Live Running Multi-Timers (${activeTimers.size})",
+                    text = headerText,
                     style = MaterialTheme.typography.titleMedium,
                     color = accentColor
                 )
             }
             items(activeTimers, key = { it.runId }) { run ->
+                val isThisRunRinging = ringingAlert?.alertId == ScheduledMultiTimerPlanner.alertIdFor(run)
+                val borderColor = when {
+                    isThisRunRinging -> MaterialTheme.colorScheme.error
+                    run.finished -> Color(0xFF10B981)
+                    run.waitingForSchedule -> accentColor.copy(alpha = 0.55f)
+                    else -> accentColor
+                }
                 Card(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(
-                            width = 1.5.dp,
-                            color = if (run.finished) Color(0xFF10B981) else accentColor,
+                            width = if (isThisRunRinging) 2.dp else 1.5.dp,
+                            color = borderColor,
                             shape = RoundedCornerShape(20.dp)
                         )
                 ) {
@@ -810,19 +895,74 @@ private fun TimersTabContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(run.label, style = MaterialTheme.typography.titleMedium)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Text(
-                                    text = if (run.finished) "COMPLETED!" else if (run.running) "Running" else "Paused",
+                                    text = run.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (run.scheduledTimeMinutes != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = accentColor.copy(alpha = 0.14f)
+                                    ) {
+                                        val timeTag = buildString {
+                                            append(formatTime12h(run.scheduledTimeMinutes))
+                                            if (run.waitingForSchedule) append(" • Auto-Start")
+                                            else if (run.autoStarted) append(" • Auto")
+                                            else append(" • Schedule")
+                                        }
+                                        Text(
+                                            text = timeTag,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accentColor,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                val statusLine = when {
+                                    isThisRunRinging -> "RINGING & VIBRATING — TIME IS UP!"
+                                    run.finished -> "COMPLETED!"
+                                    run.waitingForSchedule && run.scheduledTimeMinutes != null ->
+                                        ScheduledMultiTimerPlanner.scheduleStatusLabel(
+                                            timeMinutes = run.scheduledTimeMinutes,
+                                            durationSeconds = run.totalSeconds,
+                                            nowSecondsOfDay = nowSecondsOfDay
+                                        )
+                                    run.waitingForSchedule -> "Waiting for scheduled start time"
+                                    run.running -> "Running"
+                                    else -> "Paused"
+                                }
+                                Text(
+                                    text = statusLine,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (run.finished) Color(0xFF10B981) else accentColor
+                                    color = when {
+                                        isThisRunRinging -> MaterialTheme.colorScheme.error
+                                        run.finished -> Color(0xFF10B981)
+                                        else -> accentColor
+                                    }
                                 )
                             }
                             Text(
                                 text = formatDurationSeconds(run.remainingSeconds),
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.displayMedium,
-                                color = if (run.finished) Color(0xFF10B981) else accentColor
+                                color = when {
+                                    isThisRunRinging -> MaterialTheme.colorScheme.error
+                                    run.finished -> Color(0xFF10B981)
+                                    else -> accentColor
+                                },
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
@@ -833,7 +973,11 @@ private fun TimersTabContent(
                                 .fillMaxWidth()
                                 .height(8.dp)
                                 .clip(RoundedCornerShape(4.dp)),
-                            color = if (run.finished) Color(0xFF10B981) else accentColor
+                            color = when {
+                                isThisRunRinging -> MaterialTheme.colorScheme.error
+                                run.finished -> Color(0xFF10B981)
+                                else -> accentColor
+                            }
                         )
                         Spacer(Modifier.height(10.dp))
 
@@ -842,20 +986,53 @@ private fun TimersTabContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FilledTonalButton(
-                                onClick = {
-                                    haptics.toggle(!run.running)
-                                    onToggleActiveTimerPause(run.runId)
-                                },
-                                enabled = !run.finished
-                            ) {
-                                Icon(
-                                    imageVector = if (run.running) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = if (run.running) "Pause" else "Resume",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (run.running) "Pause" else "Resume")
+                            if (isThisRunRinging) {
+                                Button(
+                                    onClick = {
+                                        haptics.heavyAction()
+                                        onStopRinging()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.NotificationsOff,
+                                        contentDescription = "Stop ringing",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Stop Ringing", maxLines = 1, softWrap = false)
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.toggle(!run.running)
+                                        onToggleActiveTimerPause(run.runId)
+                                    },
+                                    enabled = !run.finished
+                                ) {
+                                    Icon(
+                                        imageVector = if (run.running) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = when {
+                                            run.waitingForSchedule -> "Start now"
+                                            run.running -> "Pause"
+                                            else -> "Resume"
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = when {
+                                            run.waitingForSchedule -> "Start Now"
+                                            run.running -> "Pause"
+                                            else -> "Resume"
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                             OutlinedButton(
                                 onClick = {
@@ -863,7 +1040,7 @@ private fun TimersTabContent(
                                     onAddMinuteToActiveTimer(run.runId)
                                 }
                             ) {
-                                Text("+1m")
+                                Text("+1m", maxLines = 1, softWrap = false)
                             }
                             IconButton(
                                 onClick = {
@@ -888,7 +1065,7 @@ private fun TimersTabContent(
             }
         }
 
-        // 1-Click Multiple Timer Launcher + Auto-Set Timer Control Card
+        // Schedule Auto-Start & 1-Click Multi-Timer Control Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -903,25 +1080,132 @@ private fun TimersTabContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("1-Click Multi-Timer & Auto-Timer", style = MaterialTheme.typography.titleMedium)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        ) {
+                            Text("Auto-Start Multi-Timer by Schedule", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Check multiple timers below and execute them all with a single click.",
+                                text = if (scheduleAutoStartEnabled) {
+                                    "Timers start automatically at each schedule's time in order (e.g. 7:00 AM first, 7:30 AM second)."
+                                } else {
+                                    "Auto-start paused. Turn on to automatically start timers at each schedule time."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
-                            checked = preferences.autoTimerEnabled,
+                            checked = scheduleAutoStartEnabled,
                             onCheckedChange = {
                                 haptics.toggle(it)
                                 onUpdateAutoTimerEnabled(it)
                             },
+                            modifier = Modifier.testTag("schedule_auto_start_switch"),
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = accentColor,
                                 checkedThumbColor = NamedColorPalette.onColorFor(accentColor)
                             )
                         )
+                    }
+
+                    if (scheduledTimeline.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoMode,
+                                        contentDescription = null,
+                                        tint = accentColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (scheduleAutoStartEnabled) {
+                                            "Auto-Start Schedule Order (${scheduledTimeline.size})"
+                                        } else {
+                                            "Schedule Order (${scheduledTimeline.size})"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = accentColor
+                                    )
+                                }
+                                scheduledTimeline.take(4).forEachIndexed { idx, entry ->
+                                    val isRunningNow = activeTimers.any {
+                                        !it.finished && it.running && it.scheduleId == entry.scheduleId
+                                    }
+                                    val statusText = if (isRunningNow) {
+                                        "Running now"
+                                    } else {
+                                        ScheduledMultiTimerPlanner.scheduleStatusLabel(
+                                            timeMinutes = entry.timeMinutes,
+                                            durationSeconds = entry.durationSeconds,
+                                            nowSecondsOfDay = nowSecondsOfDay
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "#${idx + 1}",
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = accentColor,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            Text(
+                                                text = formatTime12h(entry.timeMinutes),
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            Text(
+                                                text = entry.label,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = statusText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isRunningNow) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                if (scheduledTimeline.size > 4) {
+                                    Text(
+                                        text = "+${scheduledTimeline.size - 4} more scheduled timers in order",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Button(
@@ -940,9 +1224,12 @@ private fun TimersTabContent(
                         Icon(Icons.Filled.PlaylistPlay, contentDescription = null, tint = onAccent)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Run $selectedCount Selected Timers (1-Click)",
+                            text = "Run / Arm $selectedCount Selected Timers",
                             color = onAccent,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -952,12 +1239,17 @@ private fun TimersTabContent(
                                 haptics.confirm()
                                 onLaunchAllTimersOneClick()
                             },
-                            enabled = timers.isNotEmpty(),
+                            enabled = sortedTimers.isNotEmpty(),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("run_all_timers_button")
                         ) {
-                            Text("Run All (${timers.size})")
+                            Text(
+                                text = "Run All (${sortedTimers.size})",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         FilledTonalButton(
                             onClick = {
@@ -968,15 +1260,42 @@ private fun TimersTabContent(
                                 .weight(1f)
                                 .testTag("auto_set_timers_button")
                         ) {
-                            Text("Auto from Schedule")
+                            Text(
+                                text = "Sync Schedule",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            haptics.confirm()
+                            if (ringingAlert != null) onStopRinging() else onTestTimerRing()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("test_timer_ring_button")
+                    ) {
+                        Icon(
+                            imageVector = if (ringingAlert != null) Icons.Filled.NotificationsOff else Icons.Filled.VolumeUp,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (ringingAlert != null) "Stop Ringing & Vibration" else "Test Ring & Vibration",
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
         }
 
         item {
-            Text("Saved Timers (${timers.size})", style = MaterialTheme.typography.titleMedium)
+            Text("Saved Timers (${sortedTimers.size})", style = MaterialTheme.typography.titleMedium)
         }
 
         when (timersState) {
@@ -993,14 +1312,18 @@ private fun TimersTabContent(
             }
 
             is UiState.Success -> {
-                if (timers.isEmpty()) {
+                if (sortedTimers.isEmpty()) {
                     item {
                         Card(
                             shape = RoundedCornerShape(18.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
                             Text(
-                                text = "No timers saved yet. Tap \"+ Timer\" to create timers or tap \"Auto from Schedule\" to convert your schedule items into timers.",
+                                text = if (scheduledTimeline.isNotEmpty()) {
+                                    "Your schedule timers above will auto-start automatically at their scheduled times. Tap \"Sync Schedule\" to save them here for 1-click control, or tap \"+ Timer\" for a custom timer."
+                                } else {
+                                    "No timers saved yet. Tap \"+ Timer\" to create timers or add schedules so they auto-start in time order."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(20.dp)
@@ -1008,7 +1331,10 @@ private fun TimersTabContent(
                         }
                     }
                 } else {
-                    items(timers, key = { it.id }) { timer ->
+                    items(sortedTimers, key = { it.id }) { timer ->
+                        val linkedSchedule = remember(timer, schedules) {
+                            ScheduledMultiTimerPlanner.resolveLinkedSchedule(timer, schedules)
+                        }
                         Card(
                             shape = RoundedCornerShape(18.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1028,22 +1354,73 @@ private fun TimersTabContent(
                                     },
                                     colors = CheckboxDefaults.colors(checkedColor = accentColor)
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(timer.label, style = MaterialTheme.typography.titleSmall)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = timer.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (linkedSchedule != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = accentColor.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = formatTime12h(linkedSchedule.timeMinutes),
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = accentColor,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = formatDurationCompact(timer.durationSeconds),
                                             fontFamily = JetBrainsMonoFontFamily,
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = accentColor
+                                            color = accentColor,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                         if (timer.groupName.isNotBlank()) {
                                             Text(
                                                 text = "• ${timer.groupName}",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                    }
+                                    if (linkedSchedule != null && linkedSchedule.enabled) {
+                                        val isRunningNow = activeTimers.any {
+                                            !it.finished && it.running && it.scheduleId == linkedSchedule.id
+                                        }
+                                        val statusLabel = if (isRunningNow) {
+                                            "Running now"
+                                        } else {
+                                            ScheduledMultiTimerPlanner.scheduleStatusLabel(
+                                                timeMinutes = linkedSchedule.timeMinutes,
+                                                durationSeconds = timer.durationSeconds,
+                                                nowSecondsOfDay = nowSecondsOfDay
+                                            )
+                                        }
+                                        Text(
+                                            text = statusLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isRunningNow) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                                 IconButton(
@@ -1057,7 +1434,7 @@ private fun TimersTabContent(
                                 ) {
                                     Icon(
                                         Icons.Filled.PlayArrow,
-                                        contentDescription = "Start timer",
+                                        contentDescription = "Start timer now",
                                         tint = accentColor
                                     )
                                 }

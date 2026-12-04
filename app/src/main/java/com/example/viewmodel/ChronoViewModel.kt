@@ -4,6 +4,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.alarm.AlarmScheduler
+import com.example.alarm.RingingAlertState
+import com.example.alarm.TimerAlertController
 import com.example.data.ActiveTimerRun
 import com.example.data.AiActionInstruction
 import com.example.data.AiChatMessage
@@ -176,6 +178,14 @@ class ChronoViewModel(
     private val _activeTimers = MutableStateFlow<List<ActiveTimerRun>>(emptyList())
     val activeTimers: StateFlow<List<ActiveTimerRun>> = _activeTimers.asStateFlow()
 
+    private val _scheduleAutoStartEnabled = MutableStateFlow(true)
+    val scheduleAutoStartEnabled: StateFlow<Boolean> = _scheduleAutoStartEnabled.asStateFlow()
+
+    private val _clockSecondsOfDay = MutableStateFlow(ScheduledMultiTimerPlanner.currentSecondsOfDay())
+    val clockSecondsOfDay: StateFlow<Long> = _clockSecondsOfDay.asStateFlow()
+
+    val ringingAlert: StateFlow<RingingAlertState?> = TimerAlertController.ringingState
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
@@ -183,6 +193,11 @@ class ChronoViewModel(
         if (isCloudMode) "Cloud sync active" else "Local device storage active (no Gmail)"
     )
     val lastSyncStatus: StateFlow<String> = _lastSyncStatus.asStateFlow()
+
+    private val autoTriggeredSlotKeys = mutableSetOf<String>()
+    private val dismissedSlotKeys = mutableSetOf<String>()
+    private val scheduledOsTimerEndpoints = mutableMapOf<String, Long>()
+    private var lastEvaluatedDateKey: String = todayDateKey()
 
     private var timerTickerJob: Job? = null
     private var tagSuggestionJob: Job? = null
@@ -207,6 +222,16 @@ class ChronoViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            combine(schedulesState, timersState, _scheduleAutoStartEnabled) { schedulesUi, timersUi, _ ->
+                schedulesUi is UiState.Success || timersUi is UiState.Success
+            }.collect { ready ->
+                if (ready) {
+                    syncScheduledTimersWithClock()
+                }
+            }
+        }
+        ensureTickerRunning()
     }
 
     fun consumeSnackbar() {
@@ -588,6 +613,33 @@ class ChronoViewModel(
 
     // --- TIMER, AUTO-TIMER & 1-CLICK MULTI-TIMER ENGINE ---
 
+    fun setScheduleAutoStartEnabled(enabled: Boolean) {
+        _scheduleAutoStartEnabled.value = enabled
+        updateAutomationSettings(autoTimerEnabled = enabled)
+        if (enabled) {
+            syncScheduledTimersWithClock()
+            postNotice("Schedule auto-start ON — timers start automatically at their schedule times")
+        } else {
+            syncOsTimerCompletionAlarms()
+            postNotice("Schedule auto-start paused")
+        }
+    }
+
+    fun stopRingingAlert() {
+        alarmScheduler.stopRinging()
+    }
+
+    fun testTimerRing() {
+        alarmScheduler.testTimerRing()
+        postNotice("Testing timer ring & vibration — tap Stop Ringing to silence")
+    }
+
+    fun refreshStatusNotifications() {
+        alarmScheduler.clearStatusNotificationCache()
+        alarmScheduler.updateActiveAlarmStatusNotification(currentAlarms())
+        syncOsTimerCompletionAlarms()
+    }
+
     fun setTimerFromSchedule(item: ScheduleItem) {
         viewModelScope.launch {
             val seconds = (item.durationMinutes * 60L).coerceIn(1L, 86400L)
@@ -604,7 +656,9 @@ class ChronoViewModel(
                         id = newId,
                         label = item.title,
                         durationSeconds = seconds,
-                        selectedForBatch = true
+                        selectedForBatch = true,
+                        fromSchedule = true,
+                        scheduleId = item.id
                     )
                 )
                 postNotice("Started ${formatDurationCompact(seconds)} timer for ${item.title}")
@@ -652,13 +706,16 @@ class ChronoViewModel(
     fun autoSetTimersFromSchedule(tagFilter: String? = null) {
         viewModelScope.launch {
             val existingScheduleIds = currentTimers().mapNotNull { it.scheduleId.takeIf(String::isNotBlank) }.toSet()
-            val candidates = currentSchedules().filter { item ->
-                item.enabled &&
-                    (tagFilter == null || item.tagId == tagFilter) &&
-                    item.id !in existingScheduleIds
-            }
+            val candidates = currentSchedules()
+                .filter { item ->
+                    item.enabled &&
+                        (tagFilter == null || item.tagId == tagFilter) &&
+                        item.id !in existingScheduleIds
+                }
+                .sortedWith(compareBy<ScheduleItem>({ it.timeMinutes }, { it.sortOrder }, { it.title.lowercase() }))
+
             if (candidates.isEmpty()) {
-                postNotice("All enabled schedule timers are already prepared")
+                postNotice("All enabled schedule timers are already synced in time order")
                 return@launch
             }
             var created = 0
@@ -674,12 +731,49 @@ class ChronoViewModel(
                 )
                 if (res.isSuccess) created++
             }
-            postNotice("Auto-created $created schedule timers (ready for 1-click run)")
+            postNotice("Synced $created schedule timers in time order (auto-start ready)")
         }
     }
 
     fun startSingleTimer(timer: TimerItem) {
-        launchTimersBatch(listOf(timer))
+        val nowMillis = System.currentTimeMillis()
+        val nowSeconds = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowMillis)
+        val today = todayDateKey()
+        val linked = ScheduledMultiTimerPlanner.resolveLinkedSchedule(timer, currentSchedules())
+        val duration = timer.durationSeconds.coerceAtLeast(1L)
+        val slotKey = if (linked != null) {
+            ScheduledMultiTimerPlanner.slotKey(today, linked.id, linked.timeMinutes)
+        } else ""
+
+        if (linked != null) {
+            val startSec = linked.timeMinutes.coerceIn(0L, 1439L) * 60L
+            val endSec = startSec + duration
+            if (nowSeconds in startSec until endSec && slotKey.isNotBlank()) {
+                autoTriggeredSlotKeys.add(slotKey)
+                dismissedSlotKeys.remove(slotKey)
+            }
+        }
+
+        val newRun = ActiveTimerRun(
+            runId = UUID.randomUUID().toString(),
+            timerId = timer.id,
+            label = timer.label,
+            totalSeconds = duration,
+            remainingSeconds = duration,
+            running = true,
+            finished = false,
+            scheduleId = linked?.id ?: timer.scheduleId,
+            scheduledTimeMinutes = linked?.timeMinutes?.coerceIn(0L, 1439L),
+            waitingForSchedule = false,
+            autoStarted = false,
+            targetEndEpochMillis = nowMillis + duration * 1000L,
+            slotKey = slotKey
+        )
+        _activeTimers.update { existing ->
+            ScheduledMultiTimerPlanner.sortActiveRuns(existing + newRun)
+        }
+        syncOsTimerCompletionAlarms(nowMillis)
+        ensureTickerRunning()
     }
 
     fun launchSelectedTimersOneClick() {
@@ -688,8 +782,8 @@ class ChronoViewModel(
             postNotice("Select at least one timer for 1-click multi-run")
             return
         }
-        launchTimersBatch(selected)
-        postNotice("Launched ${selected.size} timers simultaneously!")
+        val plan = launchTimersBatch(selected)
+        postNotice(formatBatchLaunchNotice(plan))
     }
 
     fun launchAllTimersOneClick() {
@@ -698,64 +792,271 @@ class ChronoViewModel(
             postNotice("Add timers first to run them")
             return
         }
-        launchTimersBatch(all)
-        postNotice("Launched all ${all.size} timers at once!")
+        val plan = launchTimersBatch(all)
+        postNotice(formatBatchLaunchNotice(plan))
     }
 
-    private fun launchTimersBatch(timersToLaunch: List<TimerItem>) {
-        val newRuns = timersToLaunch.map { timer ->
-            ActiveTimerRun(
-                runId = UUID.randomUUID().toString(),
-                timerId = timer.id,
-                label = timer.label,
-                totalSeconds = timer.durationSeconds.coerceAtLeast(1L),
-                remainingSeconds = timer.durationSeconds.coerceAtLeast(1L),
-                running = true,
-                finished = false
-            )
+    private fun launchTimersBatch(timersToLaunch: List<TimerItem>): BatchLaunchPlan {
+        val nowMillis = System.currentTimeMillis()
+        val nowSeconds = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowMillis)
+        val today = todayDateKey()
+        resetDailySlotKeysIfNeeded(today)
+
+        val plan = ScheduledMultiTimerPlanner.planBatchLaunch(
+            timersToLaunch = timersToLaunch,
+            schedules = currentSchedules(),
+            existingActiveTimers = _activeTimers.value,
+            nowSecondsOfDay = nowSeconds,
+            nowEpochMillis = nowMillis,
+            todayKey = today
+        )
+        autoTriggeredSlotKeys.addAll(plan.newlyTriggeredSlotKeys)
+        plan.armedUpcomingRuns.forEach { armed ->
+            if (armed.slotKey.isNotBlank()) dismissedSlotKeys.remove(armed.slotKey)
         }
-        _activeTimers.update { existing -> newRuns + existing }
+        _activeTimers.value = plan.updatedActiveTimers
+        syncOsTimerCompletionAlarms(nowMillis)
         ensureTickerRunning()
+        return plan
+    }
+
+    private fun formatBatchLaunchNotice(plan: BatchLaunchPlan): String {
+        val armed = plan.armedUpcomingRuns
+        val started = plan.startedNowCount
+        return when {
+            armed.isNotEmpty() && started == 0 -> {
+                val firstTime = armed.first().scheduledTimeMinutes?.let { formatTime12h(it) } ?: "schedule time"
+                if (armed.size >= 2) {
+                    val secondTime = armed[1].scheduledTimeMinutes?.let { formatTime12h(it) }
+                    if (secondTime != null) {
+                        "Armed ${armed.size} timers by schedule: $firstTime first, $secondTime second"
+                    } else {
+                        "Armed ${armed.size} timers by schedule: starts $firstTime first"
+                    }
+                } else {
+                    "Armed \"${armed.first().label}\" to auto-start at $firstTime"
+                }
+            }
+
+            armed.isNotEmpty() && started > 0 -> {
+                val nextTime = armed.first().scheduledTimeMinutes?.let { formatTime12h(it) } ?: "schedule time"
+                "Started $started active & armed ${armed.size} upcoming (next at $nextTime)"
+            }
+
+            started > 0 -> "Launched $started ${if (started == 1) "timer" else "timers"}!"
+            else -> "Selected schedule timers are already active or armed"
+        }
     }
 
     fun toggleActiveTimerPause(runId: String) {
+        val nowMillis = System.currentTimeMillis()
         _activeTimers.update { list ->
-            list.map { run ->
-                if (run.runId == runId && !run.finished) run.copy(running = !run.running) else run
+            val updated = list.map { run ->
+                if (run.runId == runId && !run.finished) {
+                    if (run.waitingForSchedule) {
+                        if (run.slotKey.isNotBlank()) {
+                            autoTriggeredSlotKeys.add(run.slotKey)
+                            dismissedSlotKeys.remove(run.slotKey)
+                        }
+                        run.copy(
+                            waitingForSchedule = false,
+                            running = true,
+                            targetEndEpochMillis = nowMillis + run.remainingSeconds.coerceAtLeast(1L) * 1000L
+                        )
+                    } else if (run.running) {
+                        run.copy(running = false, targetEndEpochMillis = null)
+                    } else {
+                        run.copy(
+                            running = true,
+                            targetEndEpochMillis = nowMillis + run.remainingSeconds.coerceAtLeast(1L) * 1000L
+                        )
+                    }
+                } else run
             }
+            ScheduledMultiTimerPlanner.sortActiveRuns(updated)
         }
+        syncOsTimerCompletionAlarms(nowMillis)
         ensureTickerRunning()
     }
 
     fun addMinuteToActiveTimer(runId: String) {
+        val nowMillis = System.currentTimeMillis()
+        _activeTimers.value.firstOrNull { it.runId == runId }?.let { target ->
+            alarmScheduler.stopRingingForTimer(ScheduledMultiTimerPlanner.alertIdFor(target))
+        }
         _activeTimers.update { list ->
             list.map { run ->
                 if (run.runId == runId) {
+                    val nextTotal = run.totalSeconds + 60L
+                    val nextRemaining = run.remainingSeconds + 60L
+                    val shouldRun = !run.waitingForSchedule
                     run.copy(
-                        totalSeconds = run.totalSeconds + 60L,
-                        remainingSeconds = run.remainingSeconds + 60L,
+                        totalSeconds = nextTotal,
+                        remainingSeconds = nextRemaining,
                         finished = false,
-                        running = true
+                        running = shouldRun,
+                        targetEndEpochMillis = if (shouldRun) nowMillis + nextRemaining * 1000L else null
                     )
                 } else run
             }
         }
+        syncOsTimerCompletionAlarms(nowMillis)
         ensureTickerRunning()
     }
 
     fun resetActiveTimer(runId: String) {
+        val nowMillis = System.currentTimeMillis()
+        _activeTimers.value.firstOrNull { it.runId == runId }?.let { target ->
+            alarmScheduler.stopRingingForTimer(ScheduledMultiTimerPlanner.alertIdFor(target))
+        }
         _activeTimers.update { list ->
-            list.map { run ->
+            val updated = list.map { run ->
                 if (run.runId == runId) {
-                    run.copy(remainingSeconds = run.totalSeconds, running = true, finished = false)
+                    run.copy(
+                        remainingSeconds = run.totalSeconds,
+                        running = true,
+                        waitingForSchedule = false,
+                        finished = false,
+                        targetEndEpochMillis = nowMillis + run.totalSeconds.coerceAtLeast(1L) * 1000L
+                    )
                 } else run
             }
+            ScheduledMultiTimerPlanner.sortActiveRuns(updated)
         }
+        syncOsTimerCompletionAlarms(nowMillis)
         ensureTickerRunning()
     }
 
     fun dismissActiveTimer(runId: String) {
+        val target = _activeTimers.value.firstOrNull { it.runId == runId }
+        if (target != null) {
+            val alertId = ScheduledMultiTimerPlanner.alertIdFor(target)
+            alarmScheduler.stopRingingForTimer(alertId)
+            alarmScheduler.cancelTimerCompletion(alertId)
+            scheduledOsTimerEndpoints.remove(alertId)
+            if (target.slotKey.isNotBlank()) {
+                dismissedSlotKeys.add(target.slotKey)
+            }
+        }
         _activeTimers.update { list -> list.filterNot { it.runId == runId } }
+        syncOsTimerCompletionAlarms()
+    }
+
+    private fun resetDailySlotKeysIfNeeded(todayKey: String) {
+        if (todayKey != lastEvaluatedDateKey) {
+            autoTriggeredSlotKeys.clear()
+            dismissedSlotKeys.clear()
+            lastEvaluatedDateKey = todayKey
+        }
+    }
+
+    private fun syncOsTimerCompletionAlarms(nowEpochMillis: Long = System.currentTimeMillis()) {
+        val today = todayDateKey()
+        val nowSeconds = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowEpochMillis)
+        val autoStartEnabled = _scheduleAutoStartEnabled.value
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = currentTimers(),
+            schedules = currentSchedules(),
+            includeUnlinkedSchedules = autoStartEnabled,
+            nowEpochMillis = nowEpochMillis,
+            todayKey = today
+        )
+        val planned = ScheduledMultiTimerPlanner.computeOsTimerAlarms(
+            activeTimers = _activeTimers.value,
+            timeline = timeline,
+            autoStartEnabled = autoStartEnabled,
+            dismissedSlotKeys = dismissedSlotKeys,
+            nowSecondsOfDay = nowSeconds,
+            nowEpochMillis = nowEpochMillis,
+            todayKey = today
+        )
+        val plannedMap = planned.associateBy { it.alertId }
+
+        // Cancel stale OS timer triggers that were paused, dismissed, or removed
+        val staleIds = scheduledOsTimerEndpoints.keys.filter { it !in plannedMap }
+        staleIds.forEach { staleId ->
+            alarmScheduler.cancelTimerCompletion(staleId)
+            scheduledOsTimerEndpoints.remove(staleId)
+        }
+
+        // Schedule or update changed OS timer triggers (tolerance 1500ms to avoid redundant reschedules)
+        planned.forEach { item ->
+            val previousTrigger = scheduledOsTimerEndpoints[item.alertId]
+            if (previousTrigger == null || kotlin.math.abs(previousTrigger - item.triggerAtMillis) > 1500L) {
+                alarmScheduler.scheduleTimerCompletion(
+                    timerRunId = item.alertId,
+                    label = item.label,
+                    triggerAtMillis = item.triggerAtMillis
+                )
+                scheduledOsTimerEndpoints[item.alertId] = item.triggerAtMillis
+            }
+        }
+
+        // Keep live Timer & Alarm status bar icons synced (deduplicated internally)
+        val timerSummary = ScheduledMultiTimerPlanner.summarizeTimerStatusNotification(
+            activeTimers = _activeTimers.value,
+            timeline = timeline,
+            autoStartEnabled = autoStartEnabled,
+            nowSecondsOfDay = nowSeconds,
+            nowEpochMillis = nowEpochMillis
+        )
+        alarmScheduler.updateActiveTimerStatusNotification(timerSummary)
+        alarmScheduler.updateActiveAlarmStatusNotification(currentAlarms())
+    }
+
+    private fun syncScheduledTimersWithClock(
+        nowEpochMillis: Long = System.currentTimeMillis()
+    ) {
+        val schedules = currentSchedules()
+        val timers = currentTimers()
+        if (schedules.isEmpty() && _activeTimers.value.none { it.waitingForSchedule }) {
+            syncOsTimerCompletionAlarms(nowEpochMillis)
+            return
+        }
+
+        val today = todayDateKey()
+        resetDailySlotKeysIfNeeded(today)
+        val nowSeconds = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowEpochMillis)
+        _clockSecondsOfDay.value = nowSeconds
+
+        val autoStartEnabled = _scheduleAutoStartEnabled.value
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = timers,
+            schedules = schedules,
+            includeUnlinkedSchedules = autoStartEnabled,
+            nowEpochMillis = nowEpochMillis,
+            todayKey = today
+        )
+
+        val plan = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = _activeTimers.value,
+            triggeredSlotKeys = autoTriggeredSlotKeys,
+            dismissedSlotKeys = dismissedSlotKeys,
+            autoStartUnqueuedEntries = autoStartEnabled,
+            nowSecondsOfDay = nowSeconds,
+            nowEpochMillis = nowEpochMillis,
+            todayKey = today
+        )
+
+        if (plan.newlyTriggeredSlotKeys.isNotEmpty()) {
+            autoTriggeredSlotKeys.addAll(plan.newlyTriggeredSlotKeys)
+        }
+        if (plan.updatedActiveTimers != _activeTimers.value) {
+            _activeTimers.value = plan.updatedActiveTimers
+        }
+        syncOsTimerCompletionAlarms(nowEpochMillis)
+        if (plan.newlyStartedRuns.isNotEmpty()) {
+            val summary = if (plan.newlyStartedRuns.size == 1) {
+                val started = plan.newlyStartedRuns.first()
+                val timeLabel = started.scheduledTimeMinutes?.let { " (${formatTime12h(it)})" }.orEmpty()
+                "Auto-started scheduled timer: ${started.label}$timeLabel"
+            } else {
+                val firstTime = plan.newlyStartedRuns.first().scheduledTimeMinutes?.let { formatTime12h(it) }
+                "Auto-started ${plan.newlyStartedRuns.size} scheduled timers${firstTime?.let { " from $it" }.orEmpty()}"
+            }
+            postNotice(summary)
+        }
     }
 
     private fun ensureTickerRunning() {
@@ -763,29 +1064,22 @@ class ChronoViewModel(
         timerTickerJob = viewModelScope.launch {
             while (isActive) {
                 delay(1000L)
+                val nowMillis = System.currentTimeMillis()
+                _clockSecondsOfDay.value = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowMillis)
+
                 val current = _activeTimers.value
-                if (current.none { it.running && !it.finished }) {
-                    break
-                }
-                val justFinished = mutableListOf<ActiveTimerRun>()
-                _activeTimers.update { list ->
-                    list.map { run ->
-                        if (run.running && !run.finished) {
-                            val nextSec = (run.remainingSeconds - 1L).coerceAtLeast(0L)
-                            if (nextSec == 0L) {
-                                val done = run.copy(remainingSeconds = 0L, running = false, finished = true)
-                                justFinished.add(done)
-                                done
-                            } else {
-                                run.copy(remainingSeconds = nextSec)
-                            }
-                        } else run
+                if (current.any { it.running && !it.finished && !it.waitingForSchedule }) {
+                    val (ticked, justFinished) = ScheduledMultiTimerPlanner.tickRunningTimers(current, nowMillis)
+                    _activeTimers.value = ScheduledMultiTimerPlanner.sortActiveRuns(ticked)
+                    justFinished.forEach { done ->
+                        val alertId = ScheduledMultiTimerPlanner.alertIdFor(done)
+                        scheduledOsTimerEndpoints.remove(alertId)
+                        alarmScheduler.notifyTimerCompleted(alertId, done.label)
+                        postNotice("Timer completed: ${done.label} — ringing now!")
                     }
                 }
-                justFinished.forEach { done ->
-                    alarmScheduler.notifyTimerCompleted(done.runId, done.label)
-                    postNotice("Timer completed: ${done.label}")
-                }
+
+                syncScheduledTimersWithClock(nowMillis)
             }
         }
     }

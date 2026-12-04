@@ -1,6 +1,7 @@
 package com.example.alarm
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -8,8 +9,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -23,6 +26,37 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
+            ACTION_STOP_RINGING -> {
+                val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
+                TimerAlertController.stopRinging(context = context, cancelNotification = true)
+                if (notificationId != 0) {
+                    try {
+                        NotificationManagerCompat.from(context).cancel(notificationId)
+                    } catch (_: Exception) {
+                        // Ignore
+                    }
+                }
+            }
+
+            ACTION_TIMER_FINISHED -> {
+                val timerId = intent.getStringExtra(EXTRA_ALARM_ID) ?: "timer_default"
+                val label = intent.getStringExtra(EXTRA_LABEL) ?: "Timer"
+                val notificationId = timerNotificationId(timerId)
+                TimerAlertController.startRinging(
+                    context = context,
+                    alertId = timerId,
+                    label = label,
+                    isTimer = true,
+                    notificationId = notificationId
+                )
+                postAlertNotification(
+                    context = context,
+                    notificationId = notificationId,
+                    label = "$label time is up!",
+                    isTimer = true
+                )
+            }
+
             ACTION_EARLY_ALERT -> {
                 val scheduleId = intent.getStringExtra(EXTRA_ALARM_ID) ?: "early_default"
                 val label = intent.getStringExtra(EXTRA_LABEL) ?: "Scheduled Event"
@@ -68,16 +102,32 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 val label = intent.getStringExtra(EXTRA_LABEL) ?: "Scheduled Alarm"
                 val alarmId = intent.getStringExtra(EXTRA_ALARM_ID) ?: "default"
                 val isTimer = intent.getBooleanExtra(EXTRA_IS_TIMER, false)
-                postAlertNotification(context, alarmId.hashCode(), label, isTimer)
-                triggerShortVibration(context)
+                val notificationId = if (isTimer) timerNotificationId(alarmId) else alarmId.hashCode()
+                TimerAlertController.startRinging(
+                    context = context,
+                    alertId = alarmId,
+                    label = label,
+                    isTimer = isTimer,
+                    notificationId = notificationId
+                )
+                postAlertNotification(context, notificationId, label, isTimer)
             }
         }
     }
 
     companion object {
-        const val CHANNEL_ID = "chronosync_alerts"
+        const val CHANNEL_ID = "chronosync_alerts_v2"
         const val CHANNEL_EARLY_ALERT_ID = "chronosync_early_alerts"
+        const val CHANNEL_STATUS_ID = "chronosync_active_status_v1"
 
+        const val NOTIFICATION_ID_ACTIVE_ALARM = 91001
+        const val NOTIFICATION_ID_ACTIVE_TIMER = 91002
+
+        const val COLOR_ALARM_ACCENT = 0xFFF59E0B.toInt()
+        const val COLOR_TIMER_ACCENT = 0xFF06B6D4.toInt()
+
+        const val ACTION_TIMER_FINISHED = "com.example.alarm.ACTION_TIMER_FINISHED"
+        const val ACTION_STOP_RINGING = "com.example.alarm.ACTION_STOP_RINGING"
         const val ACTION_EARLY_ALERT = "com.example.alarm.ACTION_EARLY_ALERT"
         const val ACTION_SNOOZE_EARLY_ALERT = "com.example.alarm.ACTION_SNOOZE_EARLY_ALERT"
         const val ACTION_DISMISS_EARLY_ALERT = "com.example.alarm.ACTION_DISMISS_EARLY_ALERT"
@@ -94,23 +144,30 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
         fun earlyAlertNotificationId(scheduleId: String): Int =
             ("early_alert_$scheduleId").hashCode()
 
+        fun timerNotificationId(timerId: String): Int =
+            ("timer_done_$timerId").hashCode()
+
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     ?: return
                 if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                    val alarmAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
                     val channel = NotificationChannel(
                         CHANNEL_ID,
-                        "ChronoSync Alarms & Timers",
+                        "ChronoSync Timer & Alarm Alerts",
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
-                        description = "Alerts for scheduled alarms and completed multi-timers"
+                        description = "High-priority ringing alerts when timers finish or alarms trigger"
                         enableVibration(true)
-                        setSound(
-                            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                            null
-                        )
+                        vibrationPattern = longArrayOf(0L, 650L, 350L, 650L)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        setBypassDnd(true)
+                        // Sound is played directly via TimerAlertController on USAGE_ALARM so it never double-plays
+                        setSound(null, alarmAttributes)
                     }
                     manager.createNotificationChannel(channel)
                 }
@@ -126,10 +183,28 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                         vibrationPattern = longArrayOf(0L, 140L, 110L, 140L)
                         setSound(
                             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
-                            null
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
                         )
                     }
                     manager.createNotificationChannel(earlyChannel)
+                }
+
+                if (manager.getNotificationChannel(CHANNEL_STATUS_ID) == null) {
+                    val statusChannel = NotificationChannel(
+                        CHANNEL_STATUS_ID,
+                        "Active Alarms & Running Timers",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "Shows active alarm and live running timer icons in the status bar"
+                        setShowBadge(false)
+                        enableVibration(false)
+                        setSound(null, null)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    }
+                    manager.createNotificationChannel(statusChannel)
                 }
             }
         }
@@ -163,7 +238,6 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            // Interactive Snooze action button (snoozes 5 minutes directly from notification)
             val snoozeIntent = Intent(context, ChronoAlarmReceiver::class.java).apply {
                 action = ACTION_SNOOZE_EARLY_ALERT
                 putExtra(EXTRA_ALARM_ID, scheduleId)
@@ -178,7 +252,6 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            // Interactive Dismiss action button (dismisses directly from notification)
             val dismissIntent = Intent(context, ChronoAlarmReceiver::class.java).apply {
                 action = ACTION_DISMISS_EARLY_ALERT
                 putExtra(EXTRA_ALARM_ID, scheduleId)
@@ -203,7 +276,8 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
             }
 
             val builder = NotificationCompat.Builder(context, CHANNEL_EARLY_ALERT_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_notif_alarm)
+                .setColor(COLOR_ALARM_ACCENT)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -258,16 +332,37 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val stopIntent = Intent(context, ChronoAlarmReceiver::class.java).apply {
+                action = ACTION_STOP_RINGING
+                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val stopPendingIntent = PendingIntent.getBroadcast(
+                context,
+                notificationId + 505,
+                stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             val title = if (isTimer) "Timer Finished" else "ChronoSync Alarm"
+            val smallIcon = if (isTimer) R.drawable.ic_notif_timer else R.drawable.ic_notif_alarm
+            val accentColor = if (isTimer) COLOR_TIMER_ACCENT else COLOR_ALARM_ACCENT
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(smallIcon)
+                .setColor(accentColor)
                 .setContentTitle(title)
                 .setContentText(label)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setCategory(if (isTimer) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_ALARM)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(label))
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
-                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setDeleteIntent(stopPendingIntent)
                 .setContentIntent(pendingIntent)
+                .addAction(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    "Stop Ringing",
+                    stopPendingIntent
+                )
 
             try {
                 NotificationManagerCompat.from(context).notify(notificationId, builder.build())
@@ -276,21 +371,141 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
             }
         }
 
+        fun hasNotificationPermission(context: Context): Boolean {
+            return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+        }
+
+        fun postActiveAlarmStatusNotification(
+            context: Context,
+            title: String,
+            body: String
+        ) {
+            ensureChannel(context)
+            if (!hasNotificationPermission(context)) return
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                NOTIFICATION_ID_ACTIVE_ALARM,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_STATUS_ID)
+                .setSmallIcon(R.drawable.ic_notif_alarm)
+                .setColor(COLOR_ALARM_ACCENT)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setContentIntent(pendingIntent)
+
+            try {
+                NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_ACTIVE_ALARM, builder.build())
+            } catch (_: SecurityException) {
+                // Gracefully skip if notification permission revoked
+            }
+        }
+
+        fun cancelActiveAlarmStatusNotification(context: Context) {
+            try {
+                NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_ACTIVE_ALARM)
+            } catch (_: Exception) {
+                // Ignore
+            }
+        }
+
+        fun postActiveTimerStatusNotification(
+            context: Context,
+            title: String,
+            body: String,
+            countdownEndEpochMillis: Long?
+        ) {
+            ensureChannel(context)
+            if (!hasNotificationPermission(context)) return
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                NOTIFICATION_ID_ACTIVE_TIMER,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_STATUS_ID)
+                .setSmallIcon(R.drawable.ic_notif_timer)
+                .setColor(COLOR_TIMER_ACCENT)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(pendingIntent)
+
+            if (countdownEndEpochMillis != null && countdownEndEpochMillis > System.currentTimeMillis()) {
+                builder
+                    .setShowWhen(true)
+                    .setWhen(countdownEndEpochMillis)
+                    .setUsesChronometer(true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    builder.setChronometerCountDown(true)
+                }
+            } else {
+                builder.setShowWhen(false)
+            }
+
+            try {
+                NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_ACTIVE_TIMER, builder.build())
+            } catch (_: SecurityException) {
+                // Gracefully skip if notification permission revoked
+            }
+        }
+
+        fun cancelActiveTimerStatusNotification(context: Context) {
+            try {
+                NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_ACTIVE_TIMER)
+            } catch (_: Exception) {
+                // Ignore
+            }
+        }
+
         fun triggerGentleVibration(context: Context) {
             try {
                 val pattern = longArrayOf(0L, 140L, 110L, 140L)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                    manager?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                    manager?.defaultVibrator
                 } else {
                     @Suppress("DEPRECATION")
-                    val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        vibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
-                    } else {
-                        @Suppress("DEPRECATION")
-                        vibrator?.vibrate(pattern, -1)
-                    }
+                    context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                } ?: return
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val attrs = VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_NOTIFICATION)
+                        .build()
+                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1), attrs)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(pattern, -1)
                 }
             } catch (_: Exception) {
                 // Ignore on devices without vibrator hardware
@@ -299,22 +514,30 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
 
         fun triggerShortVibration(context: Context) {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val pattern = longArrayOf(0L, 500L, 250L, 500L)
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                    manager?.defaultVibrator?.vibrate(
-                        VibrationEffect.createOneShot(450L, VibrationEffect.DEFAULT_AMPLITUDE)
-                    )
+                    manager?.defaultVibrator
                 } else {
                     @Suppress("DEPRECATION")
-                    val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        vibrator?.vibrate(
-                            VibrationEffect.createOneShot(450L, VibrationEffect.DEFAULT_AMPLITUDE)
-                        )
-                    } else {
-                        @Suppress("DEPRECATION")
-                        vibrator?.vibrate(450L)
-                    }
+                    context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                } ?: return
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val attrs = VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_ALARM)
+                        .build()
+                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1), attrs)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val audioAttrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1), audioAttrs)
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(pattern, -1)
                 }
             } catch (_: Exception) {
                 // Ignore on devices without vibrator hardware

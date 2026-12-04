@@ -38,11 +38,15 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -287,6 +291,9 @@ private fun AuthenticatedChronoWorkspace(
     val pendingFocusTagId by viewModel.pendingFocusTagId.collectAsStateWithLifecycle()
     val tagSuggestionState by viewModel.tagSuggestionState.collectAsStateWithLifecycle()
     val activeTimers by viewModel.activeTimers.collectAsStateWithLifecycle()
+    val scheduleAutoStartEnabled by viewModel.scheduleAutoStartEnabled.collectAsStateWithLifecycle()
+    val clockSecondsOfDay by viewModel.clockSecondsOfDay.collectAsStateWithLifecycle()
+    val ringingAlert by viewModel.ringingAlert.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val lastSyncStatus by viewModel.lastSyncStatus.collectAsStateWithLifecycle()
 
@@ -324,11 +331,15 @@ private fun AuthenticatedChronoWorkspace(
     }
 
     var pendingPreviewEarlyAlert by remember { mutableStateOf(false) }
+    var hasAutoPromptedNotifications by rememberSaveable { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { granted ->
             notificationsGranted = granted
+            if (granted) {
+                viewModel.refreshStatusNotifications()
+            }
             if (granted && pendingPreviewEarlyAlert) {
                 pendingPreviewEarlyAlert = false
                 viewModel.testGentleEarlyAlert()
@@ -338,6 +349,17 @@ private fun AuthenticatedChronoWorkspace(
             }
         }
     )
+
+    LaunchedEffect(currentTab, notificationsGranted) {
+        if (currentTab == MainTab.CLOCK &&
+            !notificationsGranted &&
+            !hasAutoPromptedNotifications &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            hasAutoPromptedNotifications = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
@@ -790,6 +812,9 @@ private fun AuthenticatedChronoWorkspace(
                                 timersState = timersState,
                                 schedulesState = schedulesState,
                                 activeTimers = activeTimers,
+                                scheduleAutoStartEnabled = scheduleAutoStartEnabled,
+                                nowSecondsOfDay = clockSecondsOfDay,
+                                ringingAlert = ringingAlert,
                                 preferences = preferences,
                                 notificationsGranted = notificationsGranted,
                                 canScheduleExactAlarms = viewModel.canScheduleExactAlarms(),
@@ -822,9 +847,9 @@ private fun AuthenticatedChronoWorkspace(
                                 onAddMinuteToActiveTimer = viewModel::addMinuteToActiveTimer,
                                 onResetActiveTimer = viewModel::resetActiveTimer,
                                 onDismissActiveTimer = viewModel::dismissActiveTimer,
-                                onUpdateAutoTimerEnabled = { enabled ->
-                                    viewModel.updateAutomationSettings(autoTimerEnabled = enabled)
-                                },
+                                onStopRinging = viewModel::stopRingingAlert,
+                                onTestTimerRing = viewModel::testTimerRing,
+                                onUpdateAutoTimerEnabled = viewModel::setScheduleAutoStartEnabled,
                                 onToggleEarlyAlert = { enabled ->
                                     viewModel.updateAutomationSettings(earlyAlertEnabled = enabled)
                                 },
@@ -942,6 +967,66 @@ private fun AuthenticatedChronoWorkspace(
                                 aiProviderSummary = aiProviderConfig.activeDisplaySummary(),
                                 onOpenAiProviderSetup = { showAiProviderSheet = true }
                             )
+                        }
+
+                        ringingAlert?.let { activeRing ->
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shadowElevation = 10.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("global_stop_ringing_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.NotificationsActive,
+                                        contentDescription = "Ringing alert",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (activeRing.isTimer) "Timer Finished!" else "Alarm Ringing!",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                        Text(
+                                            text = activeRing.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.88f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            haptics.heavyAction()
+                                            viewModel.stopRingingAlert()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.error,
+                                            contentColor = MaterialTheme.colorScheme.onError
+                                        ),
+                                        modifier = Modifier.testTag("stop_ringing_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.NotificationsOff,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Stop", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

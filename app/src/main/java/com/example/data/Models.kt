@@ -164,7 +164,7 @@ data class AppPreferences(
     val tagsColorName: String = "Magenta",
     val autoAlarmEnabled: Boolean = true,
     val autoAlarmLeadMinutes: Long = 5L,
-    val autoTimerEnabled: Boolean = false,
+    val autoTimerEnabled: Boolean = true,
     val autoSyncEnabled: Boolean = true,
     val earlyAlertEnabled: Boolean = true,
     val darkTheme: Boolean = true,
@@ -214,7 +214,13 @@ data class ActiveTimerRun(
     val totalSeconds: Long,
     val remainingSeconds: Long,
     val running: Boolean,
-    val finished: Boolean = false
+    val finished: Boolean = false,
+    val scheduleId: String = "",
+    val scheduledTimeMinutes: Long? = null,
+    val waitingForSchedule: Boolean = false,
+    val autoStarted: Boolean = false,
+    val targetEndEpochMillis: Long? = null,
+    val slotKey: String = ""
 ) {
     val progress: Float
         get() = if (totalSeconds <= 0L) 0f

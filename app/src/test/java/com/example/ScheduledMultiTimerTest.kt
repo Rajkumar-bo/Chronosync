@@ -1,0 +1,438 @@
+package com.example
+
+import com.example.data.ActiveTimerRun
+import com.example.data.AlarmItem
+import com.example.data.ScheduleItem
+import com.example.data.TimerItem
+import com.example.viewmodel.ScheduledMultiTimerPlanner
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ScheduledMultiTimerTest {
+
+    private val today = "2026-12-03"
+    private val baseEpochMillis = 1_796_284_800_000L
+
+    private fun schedule700() = ScheduleItem(
+        id = "sched_700",
+        title = "Morning Revision",
+        timeMinutes = 7L * 60L, // 07:00 AM (420)
+        durationMinutes = 30L,
+        enabled = true,
+        sortOrder = 2L
+    )
+
+    private fun schedule730() = ScheduleItem(
+        id = "sched_730",
+        title = "Problem Solving",
+        timeMinutes = 7L * 60L + 30L, // 07:30 AM (450)
+        durationMinutes = 45L,
+        enabled = true,
+        sortOrder = 1L
+    )
+
+    @Test
+    fun timelineAndSavedTimersSortChronologically700Before730() {
+        val s730 = schedule730()
+        val s700 = schedule700()
+        val schedules = listOf(s730, s700) // intentionally out of chronological order
+
+        val tManual = TimerItem(id = "t_manual", label = "Quick Tea", durationSeconds = 300L)
+        val t730 = TimerItem(
+            id = "t_730",
+            label = "Problem Solving",
+            durationSeconds = 45L * 60L,
+            fromSchedule = true,
+            scheduleId = s730.id
+        )
+        val t700 = TimerItem(
+            id = "t_700",
+            label = "Morning Revision",
+            durationSeconds = 30L * 60L,
+            fromSchedule = true,
+            scheduleId = s700.id
+        )
+
+        val sortedTimers = ScheduledMultiTimerPlanner.sortTimersChronologically(
+            timers = listOf(tManual, t730, t700),
+            schedules = schedules
+        )
+        assertEquals(listOf("t_700", "t_730", "t_manual"), sortedTimers.map { it.id })
+
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = emptyList(),
+            schedules = schedules,
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertEquals(listOf("sched_700", "sched_730"), timeline.map { it.scheduleId })
+        assertEquals(listOf(420L, 450L), timeline.map { it.timeMinutes })
+    }
+
+    @Test
+    fun autoStarts700FirstAnd730SecondAutomatically() {
+        val schedules = listOf(schedule730(), schedule700())
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = emptyList(),
+            schedules = schedules,
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+
+        var active = emptyList<ActiveTimerRun>()
+        val triggered = mutableSetOf<String>()
+        val dismissed = mutableSetOf<String>()
+
+        // 06:59:59 -> neither timer starts yet
+        val at65959 = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = active,
+            triggeredSlotKeys = triggered,
+            dismissedSlotKeys = dismissed,
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 6L * 3600L + 59L * 60L + 59L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertTrue(at65959.newlyStartedRuns.isEmpty())
+        assertTrue(at65959.updatedActiveTimers.isEmpty())
+
+        // 07:00:00 -> ONLY 7:00 AM starts first with full 30m duration
+        val epoch700 = baseEpochMillis + 1_000L
+        val at700 = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = active,
+            triggeredSlotKeys = triggered,
+            dismissedSlotKeys = dismissed,
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 7L * 3600L,
+            nowEpochMillis = epoch700,
+            todayKey = today
+        )
+        active = at700.updatedActiveTimers
+        triggered.addAll(at700.newlyTriggeredSlotKeys)
+
+        assertEquals(1, at700.newlyStartedRuns.size)
+        assertEquals("sched_700", at700.newlyStartedRuns.first().scheduleId)
+        assertEquals(1800L, at700.newlyStartedRuns.first().remainingSeconds)
+        assertTrue(at700.newlyStartedRuns.first().running)
+        assertTrue(at700.newlyStartedRuns.first().autoStarted)
+
+        // 07:10:00 -> 7:00 AM is not duplicated; 7:30 AM has NOT started yet
+        val at710 = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = active,
+            triggeredSlotKeys = triggered,
+            dismissedSlotKeys = dismissed,
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 7L * 3600L + 10L * 60L,
+            nowEpochMillis = epoch700 + 600_000L,
+            todayKey = today
+        )
+        assertTrue(at710.newlyStartedRuns.isEmpty())
+        assertEquals(1, at710.updatedActiveTimers.size)
+
+        // 07:30:00 -> 7:00 AM completes via wall-clock tick, and 7:30 AM starts second automatically
+        val epoch730 = epoch700 + 1_800_000L
+        val (tickedAt730, justFinished) = ScheduledMultiTimerPlanner.tickRunningTimers(active, epoch730)
+        assertEquals(1, justFinished.size)
+        assertEquals("sched_700", justFinished.first().scheduleId)
+        assertTrue(tickedAt730.first().finished)
+
+        val at730 = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = tickedAt730,
+            triggeredSlotKeys = triggered,
+            dismissedSlotKeys = dismissed,
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 7L * 3600L + 30L * 60L,
+            nowEpochMillis = epoch730,
+            todayKey = today
+        )
+        assertEquals(1, at730.newlyStartedRuns.size)
+        assertEquals("sched_730", at730.newlyStartedRuns.first().scheduleId)
+        assertEquals(2700L, at730.newlyStartedRuns.first().remainingSeconds)
+        assertTrue(at730.newlyStartedRuns.first().running)
+        // Running 7:30 AM appears above completed 7:00 AM
+        assertEquals("sched_730", at730.updatedActiveTimers.first().scheduleId)
+    }
+
+    @Test
+    fun openingMidWindowStartsWithExactRemainingTime() {
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = emptyList(),
+            schedules = listOf(schedule700(), schedule730()),
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+
+        // App opened at 07:05:00 -> 7:00 AM (30m) should start with 25:00 (1500s) left
+        val plan = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = emptyList(),
+            triggeredSlotKeys = emptySet(),
+            dismissedSlotKeys = emptySet(),
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 7L * 3600L + 5L * 60L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertEquals(1, plan.newlyStartedRuns.size)
+        assertEquals("sched_700", plan.newlyStartedRuns.first().scheduleId)
+        assertEquals(1500L, plan.newlyStartedRuns.first().remainingSeconds)
+    }
+
+    @Test
+    fun batchLaunchBefore700ArmsInChronologicalOrderAndPromotesOnTime() {
+        val s700 = schedule700()
+        val s730 = schedule730()
+        val schedules = listOf(s730, s700)
+        val timers = listOf(
+            TimerItem(id = "t_730", label = s730.title, durationSeconds = 2700L, fromSchedule = true, scheduleId = s730.id),
+            TimerItem(id = "t_700", label = s700.title, durationSeconds = 1800L, fromSchedule = true, scheduleId = s700.id)
+        )
+
+        // At 06:45:00, tapping Run Selected / Run All arms 7:00 first and 7:30 second (waitingForSchedule = true)
+        val batch = ScheduledMultiTimerPlanner.planBatchLaunch(
+            timersToLaunch = timers,
+            schedules = schedules,
+            existingActiveTimers = emptyList(),
+            nowSecondsOfDay = 6L * 3600L + 45L * 60L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertEquals(0, batch.startedNowCount)
+        assertEquals(2, batch.armedUpcomingRuns.size)
+        assertEquals(listOf("sched_700", "sched_730"), batch.armedUpcomingRuns.map { it.scheduleId })
+        assertTrue(batch.updatedActiveTimers.all { it.waitingForSchedule && !it.running })
+
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = timers,
+            schedules = schedules,
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+
+        // At 07:00:00 -> promotes 7:00 card to running while 7:30 remains waiting
+        val at700 = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = batch.updatedActiveTimers,
+            triggeredSlotKeys = emptySet(),
+            dismissedSlotKeys = emptySet(),
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 7L * 3600L,
+            nowEpochMillis = baseEpochMillis + 900_000L,
+            todayKey = today
+        )
+        assertEquals(1, at700.newlyStartedRuns.size)
+        assertEquals("sched_700", at700.newlyStartedRuns.first().scheduleId)
+        val run700 = at700.updatedActiveTimers.first { it.scheduleId == "sched_700" }
+        val run730 = at700.updatedActiveTimers.first { it.scheduleId == "sched_730" }
+        assertTrue(run700.running && !run700.waitingForSchedule)
+        assertTrue(!run730.running && run730.waitingForSchedule)
+
+        // At 07:30:00 -> promotes 7:30 card to running second!
+        val at730 = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = at700.updatedActiveTimers,
+            triggeredSlotKeys = at700.newlyTriggeredSlotKeys,
+            dismissedSlotKeys = emptySet(),
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 7L * 3600L + 30L * 60L,
+            nowEpochMillis = baseEpochMillis + 2_700_000L,
+            todayKey = today
+        )
+        assertEquals(1, at730.newlyStartedRuns.size)
+        assertEquals("sched_730", at730.newlyStartedRuns.first().scheduleId)
+        val promoted730 = at730.updatedActiveTimers.first { it.scheduleId == "sched_730" }
+        assertTrue(promoted730.running && !promoted730.waitingForSchedule)
+    }
+
+    @Test
+    fun dismissedSlotDoesNotRespawnUnlessScheduleTimeChanges() {
+        val s700 = schedule700()
+        val key700 = ScheduledMultiTimerPlanner.slotKey(today, s700.id, s700.timeMinutes)
+
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = emptyList(),
+            schedules = listOf(s700),
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+
+        // Dismissed at 07:02 -> must not respawn at 07:03
+        val suppressed = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = emptyList(),
+            triggeredSlotKeys = emptySet(),
+            dismissedSlotKeys = setOf(key700),
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 7L * 3600L + 3L * 60L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertTrue(suppressed.newlyStartedRuns.isEmpty())
+
+        // User edits schedule time to 07:15 AM -> fresh slot key triggers at 07:15 AM!
+        val edited = s700.copy(timeMinutes = 7L * 60L + 15L)
+        val editedTimeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = emptyList(),
+            schedules = listOf(edited),
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        val triggeredEdited = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = editedTimeline,
+            activeTimers = emptyList(),
+            triggeredSlotKeys = emptySet(),
+            dismissedSlotKeys = setOf(key700),
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 7L * 3600L + 15L * 60L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertEquals(1, triggeredEdited.newlyStartedRuns.size)
+        assertFalse(triggeredEdited.newlyStartedRuns.first().waitingForSchedule)
+        assertEquals(7L * 60L + 15L, triggeredEdited.newlyStartedRuns.first().scheduledTimeMinutes)
+    }
+
+    @Test
+    fun computesExactOsTimerCompletionAlarmsForBackgroundRingingAndCancelsWhenPausedOrDismissed() {
+        val s700 = schedule700() // 07:00 AM, 30 min -> ends 07:30 AM
+        val s730 = schedule730() // 07:30 AM, 45 min -> ends 08:15 AM
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = emptyList(),
+            schedules = listOf(s700, s730),
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+
+        // At 06:45:00 with no in-app cards yet, both upcoming schedule endpoints are armed for OS AlarmManager:
+        // 07:30:00 (45m from now) and 08:15:00 (90m from now)
+        val at645 = ScheduledMultiTimerPlanner.computeOsTimerAlarms(
+            activeTimers = emptyList(),
+            timeline = timeline,
+            autoStartEnabled = true,
+            dismissedSlotKeys = emptySet(),
+            nowSecondsOfDay = 6L * 3600L + 45L * 60L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertEquals(listOf("sched_700", "sched_730"), at645.map { it.alertId })
+        assertEquals(baseEpochMillis + 45L * 60_000L, at645[0].triggerAtMillis)
+        assertEquals(baseEpochMillis + 90L * 60_000L, at645[1].triggerAtMillis)
+
+        // If user pauses the running 7:00 AM timer in-app, its OS completion alarm is removed
+        // while a manual running 30m timer gets its own exact OS completion trigger.
+        val paused700 = ActiveTimerRun(
+            runId = "run_700",
+            timerId = "t_700",
+            label = s700.title,
+            totalSeconds = 1800L,
+            remainingSeconds = 1200L,
+            running = false,
+            finished = false,
+            scheduleId = s700.id,
+            scheduledTimeMinutes = s700.timeMinutes
+        )
+        val runningManual = ActiveTimerRun(
+            runId = "run_manual_30m",
+            timerId = "t_manual",
+            label = "30 Min Focus",
+            totalSeconds = 1800L,
+            remainingSeconds = 1800L,
+            running = true,
+            finished = false,
+            targetEndEpochMillis = baseEpochMillis + 1_800_000L
+        )
+        val afterPause = ScheduledMultiTimerPlanner.computeOsTimerAlarms(
+            activeTimers = listOf(paused700, runningManual),
+            timeline = timeline,
+            autoStartEnabled = true,
+            dismissedSlotKeys = emptySet(),
+            nowSecondsOfDay = 7L * 3600L + 10L * 60L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertEquals(listOf("run_manual_30m", "sched_730"), afterPause.map { it.alertId })
+        assertEquals(baseEpochMillis + 1_800_000L, afterPause[0].triggerAtMillis)
+    }
+
+    @Test
+    fun statusBarNotificationSummariesCoverActiveAlarmsRunningTimersAndUpcomingSchedules() {
+        val alarms = listOf(
+            AlarmItem(id = "a1", label = "Morning Lab", timeMinutes = 7L * 60L + 30L, enabled = true),
+            AlarmItem(id = "a2", label = "Wake Up", timeMinutes = 7L * 60L, enabled = true),
+            AlarmItem(id = "a3", label = "Disabled", timeMinutes = 6L * 60L + 30L, enabled = false)
+        )
+        // At 06:45 AM -> soonest enabled alarm is 07:00 AM ("Wake Up")
+        val nextAt645 = ScheduledMultiTimerPlanner.findNextUpcomingAlarm(alarms, 6L * 60L + 45L)
+        assertEquals("a2", nextAt645?.id)
+
+        // At 07:10 AM -> soonest enabled alarm rolls over to 07:30 AM ("Morning Lab")
+        val nextAt710 = ScheduledMultiTimerPlanner.findNextUpcomingAlarm(alarms, 7L * 60L + 10L)
+        assertEquals("a1", nextAt710?.id)
+
+        // Running timer produces live chronometer countdown summary
+        val runningRun = ActiveTimerRun(
+            runId = "r1",
+            timerId = "t1",
+            label = "30m Study",
+            totalSeconds = 1800L,
+            remainingSeconds = 1200L,
+            running = true,
+            finished = false,
+            targetEndEpochMillis = baseEpochMillis + 1_200_000L
+        )
+        val runningSummary = ScheduledMultiTimerPlanner.summarizeTimerStatusNotification(
+            activeTimers = listOf(runningRun),
+            timeline = emptyList(),
+            autoStartEnabled = true,
+            nowSecondsOfDay = 7L * 3600L,
+            nowEpochMillis = baseEpochMillis
+        )
+        assertNotNull(runningSummary)
+        assertEquals("Timer • 30m Study", runningSummary?.title)
+        assertEquals(baseEpochMillis + 1_200_000L, runningSummary?.countdownEndEpochMillis)
+
+        // No running timer, but upcoming 7:00 & 7:30 schedule -> shows Next Timer • 07:00 AM
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = emptyList(),
+            schedules = listOf(schedule730(), schedule700()),
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        val upcomingSummary = ScheduledMultiTimerPlanner.summarizeTimerStatusNotification(
+            activeTimers = emptyList(),
+            timeline = timeline,
+            autoStartEnabled = true,
+            nowSecondsOfDay = 6L * 3600L + 45L * 60L,
+            nowEpochMillis = baseEpochMillis
+        )
+        assertNotNull(upcomingSummary)
+        assertEquals("Next Timer • 07:00 AM", upcomingSummary?.title)
+        assertNull(upcomingSummary?.countdownEndEpochMillis)
+
+        // Nothing active and nothing upcoming -> null (cancels notification)
+        val emptySummary = ScheduledMultiTimerPlanner.summarizeTimerStatusNotification(
+            activeTimers = emptyList(),
+            timeline = emptyList(),
+            autoStartEnabled = true,
+            nowSecondsOfDay = 23L * 3600L,
+            nowEpochMillis = baseEpochMillis
+        )
+        assertNull(emptySummary)
+    }
+}

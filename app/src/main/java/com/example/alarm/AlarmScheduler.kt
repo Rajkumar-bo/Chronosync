@@ -11,6 +11,7 @@ import android.util.Log
 import com.example.data.AlarmItem
 import com.example.data.ScheduleItem
 import com.example.data.formatTime12h
+import com.example.viewmodel.ScheduledMultiTimerPlanner
 import java.util.Calendar
 
 private const val TAG = "AlarmScheduler"
@@ -25,6 +26,9 @@ class AlarmScheduler(private val context: Context) {
 
     private val trackingPrefs =
         context.getSharedPreferences(PREFS_EARLY_ALERTS, Context.MODE_PRIVATE)
+
+    private var lastAlarmStatusSignature: String? = null
+    private var lastTimerStatusSignature: String? = null
 
     fun canScheduleExactAlarms(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -56,7 +60,7 @@ class AlarmScheduler(private val context: Context) {
 
         val triggerAtMillis = nextTriggerMillisForMinutes(alarm.timeMinutes)
         val pendingIntent = buildPendingIntent(alarm.id, alarm.label)
-        scheduleTrigger(manager, triggerAtMillis, pendingIntent, "alarm ${alarm.id}")
+        scheduleAlarmClockOrExact(manager, triggerAtMillis, pendingIntent, "alarm ${alarm.id}")
     }
 
     fun cancelAlarm(alarmId: String) {
@@ -70,6 +74,68 @@ class AlarmScheduler(private val context: Context) {
         alarms.forEach { alarm ->
             if (alarm.enabled) scheduleAlarm(alarm) else cancelAlarm(alarm.id)
         }
+        updateActiveAlarmStatusNotification(alarms)
+    }
+
+    fun clearStatusNotificationCache() {
+        lastAlarmStatusSignature = null
+        lastTimerStatusSignature = null
+    }
+
+    fun updateActiveAlarmStatusNotification(alarms: List<AlarmItem>) {
+        val enabledAlarms = alarms.filter { it.enabled }
+        if (enabledAlarms.isEmpty()) {
+            if (lastAlarmStatusSignature != "NONE") {
+                ChronoAlarmReceiver.cancelActiveAlarmStatusNotification(context)
+                lastAlarmStatusSignature = "NONE"
+            }
+            return
+        }
+
+        val nowMinutes = ScheduledMultiTimerPlanner.currentSecondsOfDay() / 60L
+        val nextAlarm = ScheduledMultiTimerPlanner.findNextUpcomingAlarm(enabledAlarms, nowMinutes)
+            ?: enabledAlarms.first()
+        val timeText = formatTime12h(nextAlarm.timeMinutes)
+        val title = "Alarm Active • $timeText"
+        val label = nextAlarm.label.ifBlank { "Scheduled Alarm" }
+        val body = if (enabledAlarms.size > 1) {
+            "$label (+${enabledAlarms.size - 1} more active)"
+        } else {
+            label
+        }
+
+        val signature = "$title|$body|${ChronoAlarmReceiver.hasNotificationPermission(context)}"
+        if (signature == lastAlarmStatusSignature) return
+        lastAlarmStatusSignature = signature
+        ChronoAlarmReceiver.postActiveAlarmStatusNotification(
+            context = context,
+            title = title,
+            body = body
+        )
+    }
+
+    fun updateActiveTimerStatusNotification(
+        summary: ScheduledMultiTimerPlanner.TimerStatusNotificationSummary?
+    ) {
+        if (summary == null) {
+            if (lastTimerStatusSignature != "NONE") {
+                ChronoAlarmReceiver.cancelActiveTimerStatusNotification(context)
+                lastTimerStatusSignature = "NONE"
+            }
+            return
+        }
+
+        // Bucket countdown end timestamp to 2-second granularity so minor jitter never re-posts
+        val endBucket = summary.countdownEndEpochMillis?.div(2000L) ?: -1L
+        val signature = "${summary.title}|${summary.body}|$endBucket|${ChronoAlarmReceiver.hasNotificationPermission(context)}"
+        if (signature == lastTimerStatusSignature) return
+        lastTimerStatusSignature = signature
+        ChronoAlarmReceiver.postActiveTimerStatusNotification(
+            context = context,
+            title = summary.title,
+            body = summary.body,
+            countdownEndEpochMillis = summary.countdownEndEpochMillis
+        )
     }
 
     /**
@@ -160,14 +226,62 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
+    fun scheduleTimerCompletion(timerRunId: String, label: String, triggerAtMillis: Long) {
+        if (timerRunId.isBlank() || triggerAtMillis <= System.currentTimeMillis()) return
+        val manager = alarmManager ?: return
+        val pendingIntent = buildTimerFinishedPendingIntent(timerRunId, label)
+        scheduleAlarmClockOrExact(manager, triggerAtMillis, pendingIntent, "timer $timerRunId")
+    }
+
+    fun cancelTimerCompletion(timerRunId: String) {
+        if (timerRunId.isBlank()) return
+        val manager = alarmManager ?: return
+        val pendingIntent = buildTimerFinishedPendingIntent(timerRunId, "")
+        manager.cancel(pendingIntent)
+    }
+
     fun notifyTimerCompleted(timerId: String, label: String) {
+        cancelTimerCompletion(timerId)
+        val notificationId = ChronoAlarmReceiver.timerNotificationId(timerId)
+        TimerAlertController.startRinging(
+            context = context,
+            alertId = timerId,
+            label = label,
+            isTimer = true,
+            notificationId = notificationId
+        )
         ChronoAlarmReceiver.postAlertNotification(
             context = context,
-            notificationId = timerId.hashCode(),
-            label = "$label completed!",
+            notificationId = notificationId,
+            label = "$label time is up!",
             isTimer = true
         )
-        ChronoAlarmReceiver.triggerShortVibration(context)
+    }
+
+    fun testTimerRing(label: String = "Multi-Timer Sound & Vibration Test") {
+        val testId = "test_ring_${System.currentTimeMillis()}"
+        val notificationId = ChronoAlarmReceiver.timerNotificationId(testId)
+        TimerAlertController.startRinging(
+            context = context,
+            alertId = testId,
+            label = label,
+            isTimer = true,
+            notificationId = notificationId
+        )
+        ChronoAlarmReceiver.postAlertNotification(
+            context = context,
+            notificationId = notificationId,
+            label = "Ringing & vibrating! Tap Stop Ringing to silence.",
+            isTimer = true
+        )
+    }
+
+    fun stopRinging() {
+        TimerAlertController.stopRinging(context = context, cancelNotification = true)
+    }
+
+    fun stopRingingForTimer(timerRunId: String) {
+        TimerAlertController.stopIfAlertMatches(context = context, alertId = timerRunId)
     }
 
     private fun cancelEarlyAlert(manager: AlarmManager, scheduleId: String) {
@@ -188,6 +302,44 @@ class AlarmScheduler(private val context: Context) {
                 add(Calendar.DAY_OF_YEAR, 1)
             }
         }.timeInMillis
+    }
+
+    private fun scheduleAlarmClockOrExact(
+        manager: AlarmManager,
+        triggerAtMillis: Long,
+        pendingIntent: PendingIntent,
+        debugLabel: String
+    ) {
+        try {
+            if (canScheduleExactAlarms()) {
+                val showIntent = Intent(context, com.example.MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val showPendingIntent = PendingIntent.getActivity(
+                    context,
+                    debugLabel.hashCode(),
+                    showIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val info = AlarmManager.AlarmClockInfo(triggerAtMillis, showPendingIntent)
+                manager.setAlarmClock(info, pendingIntent)
+            } else {
+                manager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Exact alarm permission denied for $debugLabel, using inexact fallback", e)
+            manager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAtMillis,
+                pendingIntent
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to schedule $debugLabel", e)
+        }
     }
 
     private fun scheduleTrigger(
@@ -231,6 +383,21 @@ class AlarmScheduler(private val context: Context) {
         return PendingIntent.getBroadcast(
             context,
             alarmId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildTimerFinishedPendingIntent(timerRunId: String, label: String): PendingIntent {
+        val intent = Intent(context, ChronoAlarmReceiver::class.java).apply {
+            action = ChronoAlarmReceiver.ACTION_TIMER_FINISHED
+            putExtra(ChronoAlarmReceiver.EXTRA_ALARM_ID, timerRunId)
+            putExtra(ChronoAlarmReceiver.EXTRA_LABEL, label)
+            putExtra(ChronoAlarmReceiver.EXTRA_IS_TIMER, true)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            ChronoAlarmReceiver.timerNotificationId(timerRunId),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
