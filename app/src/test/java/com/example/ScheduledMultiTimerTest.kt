@@ -2,6 +2,8 @@ package com.example
 
 import com.example.data.ActiveTimerRun
 import com.example.data.AlarmItem
+import com.example.data.BuiltInTags
+import com.example.data.CustomTag
 import com.example.data.ScheduleItem
 import com.example.data.TimerItem
 import com.example.viewmodel.ScheduledMultiTimerPlanner
@@ -434,5 +436,153 @@ class ScheduledMultiTimerTest {
             nowEpochMillis = baseEpochMillis
         )
         assertNull(emptySummary)
+    }
+
+    @Test
+    fun perTagMultiTimerScopesTimelineSavedTimersAndAutoStartSeparately() {
+        val dstlTag = CustomTag(id = "dstl_put", name = "DSTL PUT")
+        val customTags = listOf(dstlTag)
+
+        val college700 = ScheduleItem(
+            id = "sched_college_700",
+            title = "College DSA Lecture",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 7L * 60L,
+            durationMinutes = 30L,
+            enabled = true
+        )
+        val college730 = ScheduleItem(
+            id = "sched_college_730",
+            title = "College Lab Prep",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 7L * 60L + 30L,
+            durationMinutes = 45L,
+            enabled = true
+        )
+        val vacation700 = ScheduleItem(
+            id = "sched_vacation_700",
+            title = "Vacation Beach Run",
+            tagId = BuiltInTags.VACATION,
+            timeMinutes = 7L * 60L,
+            durationMinutes = 30L,
+            enabled = true
+        )
+        val dstl700 = ScheduleItem(
+            id = "sched_dstl_700",
+            title = "DSTL Graph Theory",
+            tagId = dstlTag.id,
+            timeMinutes = 7L * 60L,
+            durationMinutes = 40L,
+            enabled = true
+        )
+        val schedules = listOf(college730, vacation700, dstl700, college700)
+
+        val tCollege730 = TimerItem(
+            id = "t_college_730",
+            label = college730.title,
+            durationSeconds = 45L * 60L,
+            fromSchedule = true,
+            scheduleId = college730.id,
+            groupName = "College"
+        )
+        val tCollege700 = TimerItem(
+            id = "t_college_700",
+            label = college700.title,
+            durationSeconds = 30L * 60L,
+            fromSchedule = true,
+            scheduleId = college700.id,
+            groupName = "College"
+        )
+        val tCollegeManual = TimerItem(
+            id = "t_college_manual",
+            label = "College Quick Quiz",
+            durationSeconds = 10L * 60L,
+            fromSchedule = false,
+            groupName = "College"
+        )
+        val tVacation700 = TimerItem(
+            id = "t_vacation_700",
+            label = vacation700.title,
+            durationSeconds = 30L * 60L,
+            fromSchedule = true,
+            scheduleId = vacation700.id,
+            groupName = "Vacation"
+        )
+        val tDstlManual = TimerItem(
+            id = "t_dstl_manual",
+            label = "DSTL Flashcards",
+            durationSeconds = 15L * 60L,
+            fromSchedule = false,
+            groupName = "DSTL PUT"
+        )
+        val allTimers = listOf(tCollegeManual, tVacation700, tDstlManual, tCollege730, tCollege700)
+
+        // 1. Tag resolution handles both schedule-linked and groupName-tagged manual timers
+        assertEquals(
+            BuiltInTags.COLLEGE,
+            ScheduledMultiTimerPlanner.resolveTimerTagId(tCollegeManual, schedules, customTags)
+        )
+        assertEquals(
+            dstlTag.id,
+            ScheduledMultiTimerPlanner.resolveTimerTagId(tDstlManual, schedules, customTags)
+        )
+
+        // 2. College workspace returns ONLY College timers, sorted chronologically (7:00, 7:30, manual)
+        val collegeTimers = ScheduledMultiTimerPlanner.filterTimersByTag(
+            timers = allTimers,
+            schedules = schedules,
+            customTags = customTags,
+            tagFilter = BuiltInTags.COLLEGE
+        )
+        assertEquals(listOf("t_college_700", "t_college_730", "t_college_manual"), collegeTimers.map { it.id })
+
+        // 3. Custom tag workspace (DSTL PUT) returns ONLY DSTL PUT timers
+        val dstlTimers = ScheduledMultiTimerPlanner.filterTimersByTag(
+            timers = allTimers,
+            schedules = schedules,
+            customTags = customTags,
+            tagFilter = dstlTag.id
+        )
+        assertEquals(listOf("t_dstl_manual"), dstlTimers.map { it.id })
+
+        // 4. College-scoped timeline excludes Vacation & DSTL PUT at 07:00 AM
+        val collegeTimeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = allTimers,
+            schedules = schedules,
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            tagFilter = BuiltInTags.COLLEGE
+        )
+        assertEquals(listOf("sched_college_700", "sched_college_730"), collegeTimeline.map { it.scheduleId })
+        assertTrue(collegeTimeline.all { it.tagId == BuiltInTags.COLLEGE })
+
+        val at700College = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = collegeTimeline,
+            activeTimers = emptyList(),
+            triggeredSlotKeys = emptySet(),
+            dismissedSlotKeys = emptySet(),
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 7L * 3600L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertEquals(1, at700College.newlyStartedRuns.size)
+        assertEquals("sched_college_700", at700College.newlyStartedRuns.first().scheduleId)
+        assertEquals(BuiltInTags.COLLEGE, at700College.newlyStartedRuns.first().tagId)
+
+        // 5. All-Tags timeline (tagFilter = null) includes every tag's enabled schedules
+        val allTagsTimeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = allTimers,
+            schedules = schedules,
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            tagFilter = null
+        )
+        assertEquals(4, allTagsTimeline.size)
+        assertTrue(allTagsTimeline.any { it.tagId == BuiltInTags.COLLEGE })
+        assertTrue(allTagsTimeline.any { it.tagId == BuiltInTags.VACATION })
+        assertTrue(allTagsTimeline.any { it.tagId == dstlTag.id })
     }
 }

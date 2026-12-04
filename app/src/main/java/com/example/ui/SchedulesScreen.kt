@@ -149,6 +149,7 @@ fun SchedulesScreen(
     onDeleteAllInTag: (String, String) -> Unit,
     onSetAlarmFromSchedule: (ScheduleItem) -> Unit,
     onSetTimerFromSchedule: (ScheduleItem) -> Unit,
+    onOpenTagMultiTimer: (String) -> Unit = {},
     onCreateCustomTag: (name: String, colorName: String, permanent: Boolean, durationHours: Long) -> Unit,
     onDeleteCustomTag: (CustomTag) -> Unit,
     onOpenExport: () -> Unit,
@@ -547,6 +548,28 @@ fun SchedulesScreen(
                                 text = "Multi-Add",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = onActiveColor
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            haptics.tick()
+                            onOpenTagMultiTimer(selectedTagId)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = onActiveColor.copy(alpha = 0.18f),
+                        modifier = Modifier.testTag("open_tag_multi_timer_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Timer,
+                                contentDescription = "Open Multi-Timer for $activeTagName",
+                                tint = onActiveColor,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }

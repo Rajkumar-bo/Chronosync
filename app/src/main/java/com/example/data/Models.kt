@@ -216,6 +216,7 @@ data class ActiveTimerRun(
     val running: Boolean,
     val finished: Boolean = false,
     val scheduleId: String = "",
+    val tagId: String = "",
     val scheduledTimeMinutes: Long? = null,
     val waitingForSchedule: Boolean = false,
     val autoStarted: Boolean = false,

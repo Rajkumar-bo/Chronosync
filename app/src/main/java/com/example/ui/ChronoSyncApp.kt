@@ -292,6 +292,7 @@ private fun AuthenticatedChronoWorkspace(
     val tagSuggestionState by viewModel.tagSuggestionState.collectAsStateWithLifecycle()
     val activeTimers by viewModel.activeTimers.collectAsStateWithLifecycle()
     val scheduleAutoStartEnabled by viewModel.scheduleAutoStartEnabled.collectAsStateWithLifecycle()
+    val selectedTimerTagId by viewModel.selectedTimerTagId.collectAsStateWithLifecycle()
     val clockSecondsOfDay by viewModel.clockSecondsOfDay.collectAsStateWithLifecycle()
     val ringingAlert by viewModel.ringingAlert.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
@@ -782,7 +783,13 @@ private fun AuthenticatedChronoWorkspace(
                                 onDeleteAllInTag = viewModel::deleteAllSchedulesForTag,
                                 onSetAlarmFromSchedule = viewModel::setAlarmFromSchedule,
                                 onSetTimerFromSchedule = { item ->
+                                    viewModel.selectTimerTag(item.tagId)
                                     viewModel.setTimerFromSchedule(item)
+                                    clockSubTab = 1
+                                    currentTab = MainTab.CLOCK
+                                },
+                                onOpenTagMultiTimer = { tagId ->
+                                    viewModel.selectTimerTag(tagId)
                                     clockSubTab = 1
                                     currentTab = MainTab.CLOCK
                                 },
@@ -811,6 +818,9 @@ private fun AuthenticatedChronoWorkspace(
                                 alarmsState = alarmsState,
                                 timersState = timersState,
                                 schedulesState = schedulesState,
+                                customTagsState = customTagsState,
+                                selectedTimerTagId = selectedTimerTagId,
+                                onSelectTimerTag = viewModel::selectTimerTag,
                                 activeTimers = activeTimers,
                                 scheduleAutoStartEnabled = scheduleAutoStartEnabled,
                                 nowSecondsOfDay = clockSecondsOfDay,
@@ -840,8 +850,8 @@ private fun AuthenticatedChronoWorkspace(
                                 onAutoSetTimersFromSchedule = { viewModel.autoSetTimersFromSchedule() },
                                 onToggleTimerBatchSelection = viewModel::toggleTimerBatchSelection,
                                 onStartSingleTimer = viewModel::startSingleTimer,
-                                onLaunchSelectedTimersOneClick = viewModel::launchSelectedTimersOneClick,
-                                onLaunchAllTimersOneClick = viewModel::launchAllTimersOneClick,
+                                onLaunchSelectedTimersOneClick = { viewModel.launchSelectedTimersOneClick() },
+                                onLaunchAllTimersOneClick = { viewModel.launchAllTimersOneClick() },
                                 onDeleteTimer = viewModel::deleteTimer,
                                 onToggleActiveTimerPause = viewModel::toggleActiveTimerPause,
                                 onAddMinuteToActiveTimer = viewModel::addMinuteToActiveTimer,

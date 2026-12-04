@@ -2,6 +2,8 @@ package com.example.viewmodel
 
 import com.example.data.ActiveTimerRun
 import com.example.data.AlarmItem
+import com.example.data.BuiltInTags
+import com.example.data.CustomTag
 import com.example.data.ScheduleItem
 import com.example.data.TimerItem
 import com.example.data.formatDurationSeconds
@@ -21,7 +23,8 @@ data class ScheduledTimerEntry(
     val timeMinutes: Long,
     val durationSeconds: Long,
     val sortOrder: Long,
-    val fromSavedTimer: Boolean
+    val fromSavedTimer: Boolean,
+    val tagId: String = ""
 ) {
     val startSecondsOfDay: Long
         get() = timeMinutes.coerceIn(0L, 1439L) * 60L
@@ -110,21 +113,71 @@ object ScheduledMultiTimerPlanner {
     }
 
     /**
+     * Resolves which schedule Tag a TimerItem belongs to — via its linked ScheduleItem first,
+     * falling back to matching its groupName against built-in or custom tags.
+     */
+    fun resolveTimerTagId(
+        timer: TimerItem,
+        schedules: List<ScheduleItem>,
+        customTags: List<CustomTag> = emptyList()
+    ): String? {
+        val linked = resolveLinkedSchedule(timer, schedules)
+        if (linked != null && linked.tagId.isNotBlank()) {
+            return linked.tagId
+        }
+        val group = timer.groupName.trim()
+        if (group.isBlank()) return null
+        val lower = group.lowercase()
+        return when {
+            lower == BuiltInTags.COLLEGE || lower == "college" -> BuiltInTags.COLLEGE
+            lower == BuiltInTags.VACATION || lower == "vacation" -> BuiltInTags.VACATION
+            lower == BuiltInTags.CALL_LIST || lower == "call list" || lower == "calllist" -> BuiltInTags.CALL_LIST
+            else -> customTags.firstOrNull { tag ->
+                tag.id.equals(group, ignoreCase = true) || tag.name.equals(group, ignoreCase = true)
+            }?.id
+        }
+    }
+
+    /**
+     * Filters timers for a specific Tag (or returns all timers when tagFilter is null/blank),
+     * always sorted chronologically by scheduled start time.
+     */
+    fun filterTimersByTag(
+        timers: List<TimerItem>,
+        schedules: List<ScheduleItem>,
+        customTags: List<CustomTag>,
+        tagFilter: String?
+    ): List<TimerItem> {
+        val scoped = if (tagFilter.isNullOrBlank()) {
+            timers
+        } else {
+            timers.filter { timer ->
+                resolveTimerTagId(timer, schedules, customTags) == tagFilter
+            }
+        }
+        return sortTimersChronologically(scoped, schedules)
+    }
+
+    /**
      * Builds the ordered daily auto-start timeline from saved schedule-linked timers and
      * (when enabled) all active schedules directly so 7:00 AM starts first and 7:30 AM second.
+     * Optionally scoped to a single tagFilter (e.g. "college", "vacation", or a custom tag ID).
      */
     fun buildScheduledTimeline(
         timers: List<TimerItem>,
         schedules: List<ScheduleItem>,
         includeUnlinkedSchedules: Boolean,
         nowEpochMillis: Long,
-        todayKey: String
+        todayKey: String,
+        tagFilter: String? = null
     ): List<ScheduledTimerEntry> {
+        val normalizedTag = tagFilter?.takeIf { it.isNotBlank() }
         val eligibleSchedules = schedules.filter { item ->
             item.enabled &&
                 item.id.isNotBlank() &&
                 !item.isExpired(nowEpochMillis) &&
-                !item.isCompletedToday(todayKey)
+                !item.isCompletedToday(todayKey) &&
+                (normalizedTag == null || item.tagId == normalizedTag)
         }
         if (eligibleSchedules.isEmpty()) return emptyList()
 
@@ -143,7 +196,8 @@ object ScheduledMultiTimerPlanner {
                     timeMinutes = schedule.timeMinutes.coerceIn(0L, 1439L),
                     durationSeconds = timer.durationSeconds.coerceIn(1L, 86400L),
                     sortOrder = schedule.sortOrder,
-                    fromSavedTimer = true
+                    fromSavedTimer = true,
+                    tagId = schedule.tagId
                 )
             }
         }
@@ -159,7 +213,8 @@ object ScheduledMultiTimerPlanner {
                         timeMinutes = schedule.timeMinutes.coerceIn(0L, 1439L),
                         durationSeconds = (schedule.durationMinutes * 60L).coerceIn(1L, 86400L),
                         sortOrder = schedule.sortOrder,
-                        fromSavedTimer = false
+                        fromSavedTimer = false,
+                        tagId = schedule.tagId
                     )
                 }
             }
@@ -279,6 +334,7 @@ object ScheduledMultiTimerPlanner {
                     running = true,
                     finished = false,
                     scheduleId = entry.scheduleId,
+                    tagId = entry.tagId,
                     scheduledTimeMinutes = entry.timeMinutes,
                     waitingForSchedule = false,
                     autoStarted = true,
@@ -313,6 +369,7 @@ object ScheduledMultiTimerPlanner {
         nowSecondsOfDay: Long,
         nowEpochMillis: Long,
         todayKey: String,
+        customTags: List<CustomTag> = emptyList(),
         runIdGenerator: () -> String = { UUID.randomUUID().toString() }
     ): BatchLaunchPlan {
         val sortedTimers = sortTimersChronologically(timersToLaunch, schedules)
@@ -324,6 +381,7 @@ object ScheduledMultiTimerPlanner {
         for (timer in sortedTimers) {
             val linked = resolveLinkedSchedule(timer, schedules)
                 ?.takeIf { it.enabled && !it.isExpired(nowEpochMillis) }
+            val resolvedTag = linked?.tagId ?: resolveTimerTagId(timer, schedules, customTags).orEmpty()
             val duration = timer.durationSeconds.coerceAtLeast(1L)
 
             if (linked != null) {
@@ -351,6 +409,7 @@ object ScheduledMultiTimerPlanner {
                             running = false,
                             finished = false,
                             scheduleId = linked.id,
+                            tagId = resolvedTag,
                             scheduledTimeMinutes = linked.timeMinutes.coerceIn(0L, 1439L),
                             waitingForSchedule = true,
                             autoStarted = false,
@@ -372,6 +431,7 @@ object ScheduledMultiTimerPlanner {
                             running = true,
                             finished = false,
                             scheduleId = linked.id,
+                            tagId = resolvedTag,
                             scheduledTimeMinutes = linked.timeMinutes.coerceIn(0L, 1439L),
                             waitingForSchedule = false,
                             autoStarted = false,
@@ -393,6 +453,7 @@ object ScheduledMultiTimerPlanner {
                             running = true,
                             finished = false,
                             scheduleId = linked.id,
+                            tagId = resolvedTag,
                             scheduledTimeMinutes = linked.timeMinutes.coerceIn(0L, 1439L),
                             waitingForSchedule = false,
                             autoStarted = false,
@@ -412,6 +473,7 @@ object ScheduledMultiTimerPlanner {
                     remainingSeconds = duration,
                     running = true,
                     finished = false,
+                    tagId = resolvedTag,
                     targetEndEpochMillis = nowEpochMillis + duration * 1000L
                 )
                 newlyCreated.add(active)
