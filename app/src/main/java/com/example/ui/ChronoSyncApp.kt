@@ -291,7 +291,8 @@ private fun AuthenticatedChronoWorkspace(
     val pendingFocusTagId by viewModel.pendingFocusTagId.collectAsStateWithLifecycle()
     val tagSuggestionState by viewModel.tagSuggestionState.collectAsStateWithLifecycle()
     val activeTimers by viewModel.activeTimers.collectAsStateWithLifecycle()
-    val scheduleAutoStartEnabled by viewModel.scheduleAutoStartEnabled.collectAsStateWithLifecycle()
+    val autoStartTagId by viewModel.autoStartTagId.collectAsStateWithLifecycle()
+    val autoStartMinStartSeconds by viewModel.autoStartMinStartSeconds.collectAsStateWithLifecycle()
     val selectedTimerTagId by viewModel.selectedTimerTagId.collectAsStateWithLifecycle()
     val clockSecondsOfDay by viewModel.clockSecondsOfDay.collectAsStateWithLifecycle()
     val ringingAlert by viewModel.ringingAlert.collectAsStateWithLifecycle()
@@ -822,7 +823,8 @@ private fun AuthenticatedChronoWorkspace(
                                 selectedTimerTagId = selectedTimerTagId,
                                 onSelectTimerTag = viewModel::selectTimerTag,
                                 activeTimers = activeTimers,
-                                scheduleAutoStartEnabled = scheduleAutoStartEnabled,
+                                autoStartTagId = autoStartTagId,
+                                autoStartMinStartSeconds = autoStartMinStartSeconds,
                                 nowSecondsOfDay = clockSecondsOfDay,
                                 ringingAlert = ringingAlert,
                                 preferences = preferences,
@@ -859,7 +861,7 @@ private fun AuthenticatedChronoWorkspace(
                                 onDismissActiveTimer = viewModel::dismissActiveTimer,
                                 onStopRinging = viewModel::stopRingingAlert,
                                 onTestTimerRing = viewModel::testTimerRing,
-                                onUpdateAutoTimerEnabled = viewModel::setScheduleAutoStartEnabled,
+                                onSetAutoStartForTag = viewModel::setAutoStartForTag,
                                 onToggleEarlyAlert = { enabled ->
                                     viewModel.updateAutomationSettings(earlyAlertEnabled = enabled)
                                 },

@@ -178,10 +178,13 @@ class ChronoViewModel(
     private val _activeTimers = MutableStateFlow<List<ActiveTimerRun>>(emptyList())
     val activeTimers: StateFlow<List<ActiveTimerRun>> = _activeTimers.asStateFlow()
 
-    private val _scheduleAutoStartEnabled = MutableStateFlow(true)
-    val scheduleAutoStartEnabled: StateFlow<Boolean> = _scheduleAutoStartEnabled.asStateFlow()
+    private val _autoStartTagId = MutableStateFlow<String?>(null)
+    val autoStartTagId: StateFlow<String?> = _autoStartTagId.asStateFlow()
 
-    private val _selectedTimerTagId = MutableStateFlow<String?>(null)
+    private val _autoStartMinStartSeconds = MutableStateFlow<Long?>(null)
+    val autoStartMinStartSeconds: StateFlow<Long?> = _autoStartMinStartSeconds.asStateFlow()
+
+    private val _selectedTimerTagId = MutableStateFlow<String?>(BuiltInTags.COLLEGE)
     val selectedTimerTagId: StateFlow<String?> = _selectedTimerTagId.asStateFlow()
 
     private val _clockSecondsOfDay = MutableStateFlow(ScheduledMultiTimerPlanner.currentSecondsOfDay())
@@ -229,8 +232,8 @@ class ChronoViewModel(
             combine(
                 schedulesState,
                 timersState,
-                _scheduleAutoStartEnabled,
-                _selectedTimerTagId
+                customTagsState,
+                _autoStartTagId
             ) { schedulesUi, timersUi, _, _ ->
                 schedulesUi is UiState.Success || timersUi is UiState.Success
             }.collect { ready ->
@@ -621,26 +624,89 @@ class ChronoViewModel(
 
     // --- TIMER, AUTO-TIMER & 1-CLICK MULTI-TIMER ENGINE ---
 
-    fun setScheduleAutoStartEnabled(enabled: Boolean) {
-        _scheduleAutoStartEnabled.value = enabled
-        updateAutomationSettings(autoTimerEnabled = enabled)
+    fun setAutoStartForTag(tagId: String?, enabled: Boolean) {
+        val customTags = currentCustomTags()
+        val canonicalTarget = tagId?.let { ScheduledMultiTimerPlanner.canonicalTagId(it, customTags) }
+        val nowMillis = System.currentTimeMillis()
+        val nowSeconds = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowMillis)
+        val today = todayDateKey(nowMillis)
+        resetDailySlotKeysIfNeeded(today)
+
         if (enabled) {
-            syncScheduledTimersWithClock()
-            val scopeLabel = _selectedTimerTagId.value?.let {
-                BuiltInTags.displayName(it, currentCustomTags())
-            } ?: "all"
-            postNotice("Schedule auto-start ON for $scopeLabel schedules")
+            if (canonicalTarget.isNullOrBlank()) {
+                postNotice("Select a specific tag (like College or a custom tag) to enable Auto-Start")
+                return
+            }
+            val minStart = (nowSeconds - ScheduledMultiTimerPlanner.AUTO_START_GRACE_SECONDS).coerceAtLeast(0L)
+            _autoStartTagId.value = canonicalTarget
+            _autoStartMinStartSeconds.value = minStart
+
+            // Cancel any armed waiting-for-schedule runs from OTHER tags so only this tag auto-starts
+            _activeTimers.update { list ->
+                list.filterNot { run ->
+                    run.waitingForSchedule && !ScheduledMultiTimerPlanner.matchesTag(run.tagId, canonicalTarget, customTags)
+                }
+            }
+
+            syncScheduledTimersWithClock(nowMillis)
+
+            val tagName = BuiltInTags.displayName(canonicalTarget, customTags)
+            val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+                timers = currentTimers(),
+                schedules = currentSchedules(),
+                includeUnlinkedSchedules = true,
+                nowEpochMillis = nowMillis,
+                todayKey = today,
+                tagFilter = canonicalTarget,
+                customTags = customTags
+            )
+            val partition = ScheduledMultiTimerPlanner.partitionTimelineForDisplay(
+                timeline = timeline,
+                activeTimers = _activeTimers.value,
+                nowSecondsOfDay = nowSeconds,
+                minStartSecondsOfDay = minStart
+            )
+            val skipped = partition.skippedEarlierToday.size
+            val nextUpcoming = partition.upcomingOrActive.firstOrNull()
+            val notice = when {
+                nextUpcoming != null -> {
+                    val skippedNote = if (skipped > 0) " (skipped $skipped earlier)" else ""
+                    "Auto-start ON for $tagName only — next: ${formatTime12h(nextUpcoming.timeMinutes)} ${nextUpcoming.label}$skippedNote"
+                }
+                skipped > 0 ->
+                    "Auto-start ON for $tagName only — $skipped earlier schedules passed; ready for tomorrow"
+                else ->
+                    "Auto-start ON for $tagName only"
+            }
+            postNotice(notice)
         } else {
-            syncOsTimerCompletionAlarms()
-            postNotice("Schedule auto-start paused")
+            val currentActive = _autoStartTagId.value
+            val shouldDisable = canonicalTarget.isNullOrBlank() ||
+                (currentActive != null && ScheduledMultiTimerPlanner.matchesTag(currentActive, canonicalTarget, customTags))
+            if (shouldDisable) {
+                val stoppedTag = canonicalTarget ?: currentActive
+                _autoStartTagId.value = null
+                _autoStartMinStartSeconds.value = null
+                _activeTimers.update { list ->
+                    list.filterNot { run ->
+                        run.waitingForSchedule && (
+                            stoppedTag.isNullOrBlank() ||
+                                ScheduledMultiTimerPlanner.matchesTag(run.tagId, stoppedTag, customTags)
+                            )
+                    }
+                }
+                syncOsTimerCompletionAlarms(nowMillis)
+                val tagName = stoppedTag?.let { BuiltInTags.displayName(it, customTags) } ?: "schedules"
+                postNotice("Auto-start OFF for $tagName")
+            }
         }
     }
 
     fun selectTimerTag(tagId: String?) {
-        val normalized = tagId?.takeIf { it.isNotBlank() }
+        val normalized = tagId?.let { ScheduledMultiTimerPlanner.canonicalTagId(it, currentCustomTags()) }
         if (_selectedTimerTagId.value == normalized) return
+        // Switching which tag you are viewing must NEVER trigger auto-start for other tags
         _selectedTimerTagId.value = normalized
-        syncScheduledTimersWithClock()
     }
 
     fun stopRingingAlert() {
@@ -660,6 +726,9 @@ class ChronoViewModel(
 
     fun setTimerFromSchedule(item: ScheduleItem) {
         viewModelScope.launch {
+            val customTags = currentCustomTags()
+            val canonicalTag = ScheduledMultiTimerPlanner.canonicalTagId(item.tagId, customTags) ?: item.tagId
+            val groupLabel = BuiltInTags.displayName(canonicalTag, customTags)
             val seconds = (item.durationMinutes * 60L).coerceIn(1L, 86400L)
             repository.addTimer(
                 label = item.title,
@@ -667,7 +736,7 @@ class ChronoViewModel(
                 selectedForBatch = true,
                 fromSchedule = true,
                 scheduleId = item.id,
-                groupName = BuiltInTags.displayName(item.tagId, currentCustomTags())
+                groupName = groupLabel
             ).onSuccess { newId ->
                 startSingleTimer(
                     TimerItem(
@@ -676,7 +745,8 @@ class ChronoViewModel(
                         durationSeconds = seconds,
                         selectedForBatch = true,
                         fromSchedule = true,
-                        scheduleId = item.id
+                        scheduleId = item.id,
+                        groupName = groupLabel
                     )
                 )
                 postNotice("Started ${formatDurationCompact(seconds)} timer for ${item.title}")
@@ -723,17 +793,20 @@ class ChronoViewModel(
 
     fun autoSetTimersFromSchedule(tagFilter: String? = _selectedTimerTagId.value) {
         viewModelScope.launch {
-            val normalizedFilter = tagFilter?.takeIf { it.isNotBlank() }
+            val tags = currentCustomTags()
+            val nowMillis = System.currentTimeMillis()
+            val normalizedFilter = tagFilter?.let { ScheduledMultiTimerPlanner.canonicalTagId(it, tags) }
             val existingScheduleIds = currentTimers().mapNotNull { it.scheduleId.takeIf(String::isNotBlank) }.toSet()
             val candidates = currentSchedules()
                 .filter { item ->
                     item.enabled &&
-                        (normalizedFilter == null || item.tagId == normalizedFilter) &&
+                        !item.isExpired(nowMillis) &&
+                        (normalizedFilter == null || ScheduledMultiTimerPlanner.matchesTag(item.tagId, normalizedFilter, tags)) &&
                         item.id !in existingScheduleIds
                 }
                 .sortedWith(compareBy<ScheduleItem>({ it.timeMinutes }, { it.sortOrder }, { it.title.lowercase() }))
 
-            val scopeLabel = normalizedFilter?.let { BuiltInTags.displayName(it, currentCustomTags()) }
+            val scopeLabel = normalizedFilter?.let { BuiltInTags.displayName(it, tags) }
             if (candidates.isEmpty()) {
                 val msg = if (scopeLabel != null) {
                     "All enabled $scopeLabel schedule timers are already synced"
@@ -744,15 +817,15 @@ class ChronoViewModel(
                 return@launch
             }
             var created = 0
-            val tags = currentCustomTags()
             candidates.forEach { item ->
+                val canonicalItemTag = ScheduledMultiTimerPlanner.canonicalTagId(item.tagId, tags) ?: item.tagId
                 val res = repository.addTimer(
                     label = item.title,
                     durationSeconds = (item.durationMinutes * 60L).coerceIn(1L, 86400L),
                     selectedForBatch = true,
                     fromSchedule = true,
                     scheduleId = item.id,
-                    groupName = BuiltInTags.displayName(item.tagId, tags)
+                    groupName = BuiltInTags.displayName(canonicalItemTag, tags)
                 )
                 if (res.isSuccess) created++
             }
@@ -766,9 +839,10 @@ class ChronoViewModel(
         val nowSeconds = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowMillis)
         val today = todayDateKey()
         val schedules = currentSchedules()
-        val linked = ScheduledMultiTimerPlanner.resolveLinkedSchedule(timer, schedules)
-        val resolvedTag = linked?.tagId
-            ?: ScheduledMultiTimerPlanner.resolveTimerTagId(timer, schedules, currentCustomTags()).orEmpty()
+        val customTags = currentCustomTags()
+        val linked = ScheduledMultiTimerPlanner.resolveLinkedSchedule(timer, schedules, customTags)
+        val resolvedTag = linked?.let { ScheduledMultiTimerPlanner.canonicalTagId(it.tagId, customTags) ?: it.tagId }
+            ?: ScheduledMultiTimerPlanner.resolveTimerTagId(timer, schedules, customTags).orEmpty()
         val duration = timer.durationSeconds.coerceAtLeast(1L)
         val slotKey = if (linked != null) {
             ScheduledMultiTimerPlanner.slotKey(today, linked.id, linked.timeMinutes)
@@ -873,27 +947,30 @@ class ChronoViewModel(
     private fun formatBatchLaunchNotice(plan: BatchLaunchPlan): String {
         val armed = plan.armedUpcomingRuns
         val started = plan.startedNowCount
+        val skipped = plan.skippedPastCount
+        val skippedNote = if (skipped > 0) " (skipped $skipped earlier)" else ""
         return when {
             armed.isNotEmpty() && started == 0 -> {
                 val firstTime = armed.first().scheduledTimeMinutes?.let { formatTime12h(it) } ?: "schedule time"
                 if (armed.size >= 2) {
                     val secondTime = armed[1].scheduledTimeMinutes?.let { formatTime12h(it) }
                     if (secondTime != null) {
-                        "Armed ${armed.size} timers by schedule: $firstTime first, $secondTime second"
+                        "Armed ${armed.size} timers starting $firstTime, then $secondTime$skippedNote"
                     } else {
-                        "Armed ${armed.size} timers by schedule: starts $firstTime first"
+                        "Armed ${armed.size} timers starting $firstTime$skippedNote"
                     }
                 } else {
-                    "Armed \"${armed.first().label}\" to auto-start at $firstTime"
+                    "Armed \"${armed.first().label}\" to auto-start at $firstTime$skippedNote"
                 }
             }
 
             armed.isNotEmpty() && started > 0 -> {
                 val nextTime = armed.first().scheduledTimeMinutes?.let { formatTime12h(it) } ?: "schedule time"
-                "Started $started active & armed ${armed.size} upcoming (next at $nextTime)"
+                "Started $started active & armed ${armed.size} upcoming (next $nextTime)$skippedNote"
             }
 
-            started > 0 -> "Launched $started ${if (started == 1) "timer" else "timers"}!"
+            started > 0 -> "Launched $started ${if (started == 1) "timer" else "timers"}$skippedNote"
+            skipped > 0 -> "Skipped $skipped earlier schedule timers — tap ▶ on any timer to start manually"
             else -> "Selected schedule timers are already active or armed"
         }
     }
@@ -996,23 +1073,31 @@ class ChronoViewModel(
         if (todayKey != lastEvaluatedDateKey) {
             autoTriggeredSlotKeys.clear()
             dismissedSlotKeys.clear()
+            _autoStartMinStartSeconds.value = null
             lastEvaluatedDateKey = todayKey
         }
     }
 
     private fun syncOsTimerCompletionAlarms(nowEpochMillis: Long = System.currentTimeMillis()) {
-        val today = todayDateKey()
+        val today = todayDateKey(nowEpochMillis)
         val nowSeconds = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowEpochMillis)
-        val autoStartEnabled = _scheduleAutoStartEnabled.value
-        val activeTagFilter = _selectedTimerTagId.value
-        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
-            timers = currentTimers(),
-            schedules = currentSchedules(),
-            includeUnlinkedSchedules = autoStartEnabled,
-            nowEpochMillis = nowEpochMillis,
-            todayKey = today,
-            tagFilter = activeTagFilter
-        )
+        val activeAutoTag = _autoStartTagId.value?.takeIf { it.isNotBlank() }
+        val autoStartEnabled = activeAutoTag != null
+        val minStart = if (autoStartEnabled) _autoStartMinStartSeconds.value else null
+        val customTags = currentCustomTags()
+        val timeline = if (autoStartEnabled) {
+            ScheduledMultiTimerPlanner.buildScheduledTimeline(
+                timers = currentTimers(),
+                schedules = currentSchedules(),
+                includeUnlinkedSchedules = true,
+                nowEpochMillis = nowEpochMillis,
+                todayKey = today,
+                tagFilter = activeAutoTag,
+                customTags = customTags
+            )
+        } else {
+            emptyList()
+        }
         val planned = ScheduledMultiTimerPlanner.computeOsTimerAlarms(
             activeTimers = _activeTimers.value,
             timeline = timeline,
@@ -1020,11 +1105,12 @@ class ChronoViewModel(
             dismissedSlotKeys = dismissedSlotKeys,
             nowSecondsOfDay = nowSeconds,
             nowEpochMillis = nowEpochMillis,
-            todayKey = today
+            todayKey = today,
+            minStartSecondsOfDay = minStart
         )
         val plannedMap = planned.associateBy { it.alertId }
 
-        // Cancel stale OS timer triggers that were paused, dismissed, or removed
+        // Cancel stale OS timer triggers that were paused, dismissed, or from other tags
         val staleIds = scheduledOsTimerEndpoints.keys.filter { it !in plannedMap }
         staleIds.forEach { staleId ->
             alarmScheduler.cancelTimerCompletion(staleId)
@@ -1050,7 +1136,8 @@ class ChronoViewModel(
             timeline = timeline,
             autoStartEnabled = autoStartEnabled,
             nowSecondsOfDay = nowSeconds,
-            nowEpochMillis = nowEpochMillis
+            nowEpochMillis = nowEpochMillis,
+            minStartSecondsOfDay = minStart
         )
         alarmScheduler.updateActiveTimerStatusNotification(timerSummary)
         alarmScheduler.updateActiveAlarmStatusNotification(currentAlarms())
@@ -1061,26 +1148,35 @@ class ChronoViewModel(
     ) {
         val schedules = currentSchedules()
         val timers = currentTimers()
+        val customTags = currentCustomTags()
         if (schedules.isEmpty() && _activeTimers.value.none { it.waitingForSchedule }) {
             syncOsTimerCompletionAlarms(nowEpochMillis)
             return
         }
 
-        val today = todayDateKey()
+        val today = todayDateKey(nowEpochMillis)
         resetDailySlotKeysIfNeeded(today)
         val nowSeconds = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowEpochMillis)
         _clockSecondsOfDay.value = nowSeconds
 
-        val autoStartEnabled = _scheduleAutoStartEnabled.value
-        val activeTagFilter = _selectedTimerTagId.value
-        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
-            timers = timers,
-            schedules = schedules,
-            includeUnlinkedSchedules = autoStartEnabled,
-            nowEpochMillis = nowEpochMillis,
-            todayKey = today,
-            tagFilter = activeTagFilter
-        )
+        val activeAutoTag = _autoStartTagId.value?.takeIf { it.isNotBlank() }
+        val autoStartEnabled = activeAutoTag != null
+        val minStart = if (autoStartEnabled) _autoStartMinStartSeconds.value else null
+
+        // Strictly build the auto-start timeline ONLY for the single enabled auto-start tag (never other tags)
+        val timeline = if (autoStartEnabled) {
+            ScheduledMultiTimerPlanner.buildScheduledTimeline(
+                timers = timers,
+                schedules = schedules,
+                includeUnlinkedSchedules = true,
+                nowEpochMillis = nowEpochMillis,
+                todayKey = today,
+                tagFilter = activeAutoTag,
+                customTags = customTags
+            )
+        } else {
+            emptyList()
+        }
 
         val plan = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
             timeline = timeline,
@@ -1090,7 +1186,8 @@ class ChronoViewModel(
             autoStartUnqueuedEntries = autoStartEnabled,
             nowSecondsOfDay = nowSeconds,
             nowEpochMillis = nowEpochMillis,
-            todayKey = today
+            todayKey = today,
+            minStartSecondsOfDay = minStart
         )
 
         if (plan.newlyTriggeredSlotKeys.isNotEmpty()) {

@@ -106,7 +106,8 @@ fun ClockScreen(
     selectedTimerTagId: String?,
     onSelectTimerTag: (String?) -> Unit,
     activeTimers: List<ActiveTimerRun>,
-    scheduleAutoStartEnabled: Boolean,
+    autoStartTagId: String?,
+    autoStartMinStartSeconds: Long?,
     nowSecondsOfDay: Long,
     ringingAlert: RingingAlertState?,
     preferences: AppPreferences,
@@ -134,7 +135,7 @@ fun ClockScreen(
     onDismissActiveTimer: (String) -> Unit,
     onStopRinging: () -> Unit,
     onTestTimerRing: () -> Unit,
-    onUpdateAutoTimerEnabled: (Boolean) -> Unit,
+    onSetAutoStartForTag: (tagId: String?, enabled: Boolean) -> Unit,
     onToggleEarlyAlert: (Boolean) -> Unit,
     onTestEarlyAlert: () -> Unit,
     darkTheme: Boolean,
@@ -327,7 +328,8 @@ fun ClockScreen(
                 selectedTimerTagId = selectedTimerTagId,
                 onSelectTimerTag = onSelectTimerTag,
                 activeTimers = activeTimers,
-                scheduleAutoStartEnabled = scheduleAutoStartEnabled,
+                autoStartTagId = autoStartTagId,
+                autoStartMinStartSeconds = autoStartMinStartSeconds,
                 nowSecondsOfDay = nowSecondsOfDay,
                 ringingAlert = ringingAlert,
                 canScheduleExactAlarms = canScheduleExactAlarms,
@@ -345,7 +347,7 @@ fun ClockScreen(
                 onDismissActiveTimer = onDismissActiveTimer,
                 onStopRinging = onStopRinging,
                 onTestTimerRing = onTestTimerRing,
-                onUpdateAutoTimerEnabled = onUpdateAutoTimerEnabled
+                onSetAutoStartForTag = onSetAutoStartForTag
             )
         }
     }
@@ -804,7 +806,8 @@ private fun TimersTabContent(
     selectedTimerTagId: String?,
     onSelectTimerTag: (String?) -> Unit,
     activeTimers: List<ActiveTimerRun>,
-    scheduleAutoStartEnabled: Boolean,
+    autoStartTagId: String?,
+    autoStartMinStartSeconds: Long?,
     nowSecondsOfDay: Long,
     ringingAlert: RingingAlertState?,
     canScheduleExactAlarms: Boolean,
@@ -822,7 +825,7 @@ private fun TimersTabContent(
     onDismissActiveTimer: (String) -> Unit,
     onStopRinging: () -> Unit,
     onTestTimerRing: () -> Unit,
-    onUpdateAutoTimerEnabled: (Boolean) -> Unit
+    onSetAutoStartForTag: (tagId: String?, enabled: Boolean) -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
     val timers = (timersState as? UiState.Success)?.data.orEmpty()
@@ -835,24 +838,58 @@ private fun TimersTabContent(
         )
     }
     val todayKey = remember(nowSecondsOfDay / 60L) { todayDateKey() }
-    val scheduledTimeline = remember(timers, schedules, scheduleAutoStartEnabled, todayKey, selectedTimerTagId) {
+    val isAutoStartActiveForSelectedTag = remember(autoStartTagId, selectedTimerTagId, customTags) {
+        !selectedTimerTagId.isNullOrBlank() &&
+            !autoStartTagId.isNullOrBlank() &&
+            ScheduledMultiTimerPlanner.matchesTag(autoStartTagId, selectedTimerTagId, customTags)
+    }
+    val activeAutoTagName = remember(autoStartTagId, customTags) {
+        autoStartTagId?.takeIf { it.isNotBlank() }?.let { BuiltInTags.displayName(it, customTags) }
+    }
+    val scheduledTimeline = remember(timers, schedules, customTags, todayKey, selectedTimerTagId) {
         ScheduledMultiTimerPlanner.buildScheduledTimeline(
             timers = timers,
             schedules = schedules,
-            includeUnlinkedSchedules = scheduleAutoStartEnabled,
+            includeUnlinkedSchedules = true,
             nowEpochMillis = System.currentTimeMillis(),
             todayKey = todayKey,
-            tagFilter = selectedTimerTagId
+            tagFilter = selectedTimerTagId,
+            customTags = customTags
         )
     }
-    val displayedActiveTimers = remember(activeTimers, selectedTimerTagId) {
+    val timelinePartition = remember(
+        scheduledTimeline,
+        activeTimers,
+        nowSecondsOfDay / 15L,
+        isAutoStartActiveForSelectedTag,
+        autoStartMinStartSeconds
+    ) {
+        ScheduledMultiTimerPlanner.partitionTimelineForDisplay(
+            timeline = scheduledTimeline,
+            activeTimers = activeTimers,
+            nowSecondsOfDay = nowSecondsOfDay,
+            minStartSecondsOfDay = if (isAutoStartActiveForSelectedTag) autoStartMinStartSeconds else null
+        )
+    }
+    val displayedActiveTimers = remember(activeTimers, selectedTimerTagId, customTags) {
         if (selectedTimerTagId.isNullOrBlank()) {
             activeTimers
         } else {
-            // Keep selected tag's timers at top, plus any actively running/ringing timers from other tags visible below
-            val matching = activeTimers.filter { it.tagId == selectedTimerTagId }
-            val otherRunning = activeTimers.filter { it.tagId != selectedTimerTagId && it.running && !it.finished }
-            matching + otherRunning
+            // Strictly show ONLY active/waiting timers for the selected tag (never mix other tags in)
+            activeTimers.filter { run ->
+                run.tagId.isNotBlank() &&
+                    ScheduledMultiTimerPlanner.matchesTag(run.tagId, selectedTimerTagId, customTags)
+            }
+        }
+    }
+    val otherTagRunningTimers = remember(activeTimers, selectedTimerTagId, customTags) {
+        if (selectedTimerTagId.isNullOrBlank()) {
+            emptyList()
+        } else {
+            activeTimers.filter { run ->
+                run.running && !run.finished &&
+                    !ScheduledMultiTimerPlanner.matchesTag(run.tagId, selectedTimerTagId, customTags)
+            }
         }
     }
     val selectedTagName = remember(selectedTimerTagId, customTags) {
@@ -866,7 +903,7 @@ private fun TimersTabContent(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Per-Tag Multi-Timer Switcher (All Tags, College, Vacation, Call List, Custom Tags)
+        // Per-Tag Multi-Timer Switcher (College, Vacation, Call List, Custom Tags, All Tags overview)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -881,6 +918,58 @@ private fun TimersTabContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val builtInEntries = listOf(
+                        Triple(BuiltInTags.COLLEGE, "College", sectionColors.college),
+                        Triple(BuiltInTags.VACATION, "Vacation", sectionColors.vacation),
+                        Triple(BuiltInTags.CALL_LIST, "Call List", sectionColors.tags)
+                    )
+                    builtInEntries.forEach { (tagId, label, dotColor) ->
+                        val count = schedules.count {
+                            it.enabled && !it.isExpired() &&
+                                ScheduledMultiTimerPlanner.matchesTag(it.tagId, tagId, customTags)
+                        }
+                        val hasAuto = !autoStartTagId.isNullOrBlank() &&
+                            ScheduledMultiTimerPlanner.matchesTag(autoStartTagId, tagId, customTags)
+                        val chipText = buildString {
+                            append(label)
+                            if (count > 0) append(" ($count)")
+                            if (hasAuto) append(" • AUTO")
+                        }
+                        TimerTagChip(
+                            label = chipText,
+                            selected = selectedTimerTagId == tagId,
+                            dotColor = dotColor,
+                            testTagName = "timer_tag_chip_$tagId",
+                            onClick = {
+                                haptics.tick()
+                                onSelectTimerTag(tagId)
+                            }
+                        )
+                    }
+                    customTags.forEach { tag ->
+                        val count = schedules.count {
+                            it.enabled && !it.isExpired() &&
+                                ScheduledMultiTimerPlanner.matchesTag(it.tagId, tag.id, customTags)
+                        }
+                        val hasAuto = !autoStartTagId.isNullOrBlank() &&
+                            ScheduledMultiTimerPlanner.matchesTag(autoStartTagId, tag.id, customTags)
+                        val tagColor = NamedColorPalette.resolve(tag.colorName).color
+                        val chipText = buildString {
+                            append(tag.name)
+                            if (count > 0) append(" ($count)")
+                            if (hasAuto) append(" • AUTO")
+                        }
+                        TimerTagChip(
+                            label = chipText,
+                            selected = selectedTimerTagId == tag.id,
+                            dotColor = tagColor,
+                            testTagName = "timer_tag_chip_${tag.id}",
+                            onClick = {
+                                haptics.tick()
+                                onSelectTimerTag(tag.id)
+                            }
+                        )
+                    }
                     val allCount = schedules.count { it.enabled && !it.isExpired() }
                     TimerTagChip(
                         label = "All Tags ($allCount)",
@@ -892,36 +981,41 @@ private fun TimersTabContent(
                             onSelectTimerTag(null)
                         }
                     )
-                    val builtInEntries = listOf(
-                        Triple(BuiltInTags.COLLEGE, "College", sectionColors.college),
-                        Triple(BuiltInTags.VACATION, "Vacation", sectionColors.vacation),
-                        Triple(BuiltInTags.CALL_LIST, "Call List", sectionColors.tags)
-                    )
-                    builtInEntries.forEach { (tagId, label, dotColor) ->
-                        val count = schedules.count { it.enabled && !it.isExpired() && it.tagId == tagId }
-                        TimerTagChip(
-                            label = if (count > 0) "$label ($count)" else label,
-                            selected = selectedTimerTagId == tagId,
-                            dotColor = dotColor,
-                            testTagName = "timer_tag_chip_$tagId",
-                            onClick = {
-                                haptics.tick()
-                                onSelectTimerTag(tagId)
-                            }
+                }
+            }
+        }
+
+        // Non-intrusive indicator if a timer from another tag is currently running in the background
+        if (otherTagRunningTimers.isNotEmpty()) {
+            item {
+                val otherRun = otherTagRunningTimers.first()
+                val otherTagId = otherRun.tagId.takeIf { it.isNotBlank() }
+                val otherTagName = otherTagId?.let { BuiltInTags.displayName(it, customTags) } ?: "Another tag"
+                Surface(
+                    onClick = {
+                        haptics.tick()
+                        onSelectTimerTag(otherTagId)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${otherTagRunningTimers.size} timer running in $otherTagName (${formatDurationSeconds(otherRun.remainingSeconds)})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
                         )
-                    }
-                    customTags.forEach { tag ->
-                        val count = schedules.count { it.enabled && !it.isExpired() && it.tagId == tag.id }
-                        val tagColor = NamedColorPalette.resolve(tag.colorName).color
-                        TimerTagChip(
-                            label = if (count > 0) "${tag.name} ($count)" else tag.name,
-                            selected = selectedTimerTagId == tag.id,
-                            dotColor = tagColor,
-                            testTagName = "timer_tag_chip_${tag.id}",
-                            onClick = {
-                                haptics.tick()
-                                onSelectTimerTag(tag.id)
-                            }
+                        Text(
+                            text = "Switch",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = accentColor,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -1216,41 +1310,58 @@ private fun TimersTabContent(
                         ) {
                             Text(
                                 text = if (selectedTimerTagId != null) {
-                                    "$selectedTagName Multi-Timer"
+                                    "$selectedTagName Auto-Start Timer"
                                 } else {
-                                    "Auto-Start Multi-Timer (All Tags)"
+                                    "All Tags Overview"
                                 },
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = if (scheduleAutoStartEnabled) {
-                                    if (selectedTimerTagId != null) {
-                                        "Only $selectedTagName schedules auto-start at their exact schedule times in order."
-                                    } else {
-                                        "Timers start automatically at each schedule's time in order (e.g. 7:00 AM first, 7:30 AM second)."
-                                    }
-                                } else {
-                                    "Auto-start paused. Turn on to automatically start $selectedTagName timers at their schedule times."
+                                text = when {
+                                    selectedTimerTagId == null && activeAutoTagName != null ->
+                                        "Auto-start is active ONLY for $activeAutoTagName. Select a tag above to switch."
+                                    selectedTimerTagId == null ->
+                                        "Select a specific tag above (e.g. College or a custom tag) to auto-start only that tag's schedule."
+                                    isAutoStartActiveForSelectedTag ->
+                                        "ON for $selectedTagName ONLY — starts from the next upcoming schedule and skips earlier passed slots."
+                                    activeAutoTagName != null ->
+                                        "OFF for $selectedTagName (currently active on $activeAutoTagName). Turn on to switch auto-start exclusively to $selectedTagName."
+                                    else ->
+                                        "OFF for $selectedTagName. Turn on to auto-start ONLY $selectedTagName schedules from the next upcoming slot."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
-                            checked = scheduleAutoStartEnabled,
-                            onCheckedChange = {
-                                haptics.toggle(it)
-                                onUpdateAutoTimerEnabled(it)
-                            },
-                            modifier = Modifier.testTag("schedule_auto_start_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedTrackColor = accentColor,
-                                checkedThumbColor = NamedColorPalette.onColorFor(accentColor)
+                        if (selectedTimerTagId != null) {
+                            Switch(
+                                checked = isAutoStartActiveForSelectedTag,
+                                onCheckedChange = { enabled ->
+                                    haptics.toggle(enabled)
+                                    onSetAutoStartForTag(selectedTimerTagId, enabled)
+                                },
+                                modifier = Modifier.testTag("schedule_auto_start_switch"),
+                                colors = SwitchDefaults.colors(
+                                    checkedTrackColor = accentColor,
+                                    checkedThumbColor = NamedColorPalette.onColorFor(accentColor)
+                                )
                             )
-                        )
+                        } else if (activeAutoTagName != null) {
+                            TextButton(
+                                onClick = {
+                                    haptics.toggle(false)
+                                    onSetAutoStartForTag(null, false)
+                                },
+                                modifier = Modifier.testTag("turn_off_active_auto_start_button")
+                            ) {
+                                Text("Turn Off", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
 
                     if (scheduledTimeline.isNotEmpty()) {
+                        val upcomingList = timelinePartition.upcomingOrActive
+                        val skippedList = timelinePartition.skippedEarlierToday
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1271,16 +1382,19 @@ private fun TimersTabContent(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = if (scheduleAutoStartEnabled) {
-                                            "$selectedTagName Auto-Start Order (${scheduledTimeline.size})"
-                                        } else {
-                                            "$selectedTagName Schedule Order (${scheduledTimeline.size})"
+                                        text = when {
+                                            upcomingList.isEmpty() ->
+                                                "$selectedTagName • All ${skippedList.size} earlier schedules passed today"
+                                            isAutoStartActiveForSelectedTag ->
+                                                "$selectedTagName Next Auto-Start Order (${upcomingList.size} upcoming)"
+                                            else ->
+                                                "$selectedTagName Upcoming Schedule (${upcomingList.size})"
                                         },
                                         style = MaterialTheme.typography.labelLarge,
                                         color = accentColor
                                     )
                                 }
-                                scheduledTimeline.take(4).forEachIndexed { idx, entry ->
+                                upcomingList.take(4).forEachIndexed { idx, entry ->
                                     val isRunningNow = activeTimers.any {
                                         !it.finished && it.running && it.scheduleId == entry.scheduleId
                                     }
@@ -1337,9 +1451,18 @@ private fun TimersTabContent(
                                         )
                                     }
                                 }
-                                if (scheduledTimeline.size > 4) {
+                                if (upcomingList.size > 4) {
                                     Text(
-                                        text = "+${scheduledTimeline.size - 4} more scheduled timers in order",
+                                        text = "+${upcomingList.size - 4} more upcoming timers in order",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (skippedList.isNotEmpty()) {
+                                    val previewTimes = skippedList.take(3).joinToString(", ") { formatTime12h(it.timeMinutes) }
+                                    val moreSuffix = if (skippedList.size > 3) " +${skippedList.size - 3} more" else ""
+                                    Text(
+                                        text = "Skipped ${skippedList.size} earlier today ($previewTimes$moreSuffix)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1465,12 +1588,15 @@ private fun TimersTabContent(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
                             Text(
-                                text = if (scheduledTimeline.isNotEmpty()) {
-                                    "Your $selectedTagName schedule timers above will auto-start automatically at their scheduled times. Tap \"Sync ${if (selectedTimerTagId != null) selectedTagName else "Schedule"}\" to save them here for 1-click control, or tap \"+ Timer\" for a custom timer."
-                                } else if (selectedTimerTagId != null) {
-                                    "No timers saved for $selectedTagName yet. Tap \"Sync $selectedTagName\" to pull timers from your $selectedTagName schedule, or tap \"+ Timer\" to add one."
-                                } else {
-                                    "No timers saved yet. Tap \"+ Timer\" to create timers or add schedules so they auto-start in time order."
+                                text = when {
+                                    scheduledTimeline.isNotEmpty() && isAutoStartActiveForSelectedTag ->
+                                        "Auto-start is ON for $selectedTagName only. Upcoming schedules above will start automatically at their times, or tap \"Sync $selectedTagName\" to save them here for 1-click control."
+                                    scheduledTimeline.isNotEmpty() && selectedTimerTagId != null ->
+                                        "Auto-start is OFF for $selectedTagName. Turn on the switch above to auto-start $selectedTagName schedules from the next upcoming time, or tap \"Sync $selectedTagName\"."
+                                    selectedTimerTagId != null ->
+                                        "No timers saved for $selectedTagName yet. Tap \"Sync $selectedTagName\" to pull timers from your $selectedTagName schedule, or tap \"+ Timer\" to add one."
+                                    else ->
+                                        "No timers saved yet. Pick a specific tag above to sync or auto-start its schedule, or tap \"+ Timer\"."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1480,8 +1606,8 @@ private fun TimersTabContent(
                     }
                 } else {
                     items(sortedTimers, key = { it.id }) { timer ->
-                        val linkedSchedule = remember(timer, schedules) {
-                            ScheduledMultiTimerPlanner.resolveLinkedSchedule(timer, schedules)
+                        val linkedSchedule = remember(timer, schedules, customTags) {
+                            ScheduledMultiTimerPlanner.resolveLinkedSchedule(timer, schedules, customTags)
                         }
                         Card(
                             shape = RoundedCornerShape(18.dp),

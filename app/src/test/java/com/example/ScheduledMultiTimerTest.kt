@@ -578,11 +578,208 @@ class ScheduledMultiTimerTest {
             includeUnlinkedSchedules = true,
             nowEpochMillis = baseEpochMillis,
             todayKey = today,
-            tagFilter = null
+            tagFilter = null,
+            customTags = customTags
         )
         assertEquals(4, allTagsTimeline.size)
         assertTrue(allTagsTimeline.any { it.tagId == BuiltInTags.COLLEGE })
         assertTrue(allTagsTimeline.any { it.tagId == BuiltInTags.VACATION })
         assertTrue(allTagsTimeline.any { it.tagId == dstlTag.id })
+    }
+
+    @Test
+    fun lateAutoStartAndBatchLaunchSkip800And900AndStartFrom1000() {
+        val s800 = ScheduleItem(
+            id = "sched_800",
+            title = "Morning Warmup",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 8L * 60L,
+            durationMinutes = 60L,
+            enabled = true
+        )
+        val s900 = ScheduleItem(
+            id = "sched_900",
+            title = "Lecture 1",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 9L * 60L,
+            durationMinutes = 60L,
+            enabled = true
+        )
+        val s1000 = ScheduleItem(
+            id = "sched_1000",
+            title = "Lecture 2",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 10L * 60L,
+            durationMinutes = 45L,
+            enabled = true
+        )
+        val schedules = listOf(s800, s900, s1000)
+        val timers = listOf(
+            TimerItem(id = "t_800", label = s800.title, durationSeconds = 3600L, fromSchedule = true, scheduleId = s800.id, groupName = "College"),
+            TimerItem(id = "t_900", label = s900.title, durationSeconds = 3600L, fromSchedule = true, scheduleId = s900.id, groupName = "College"),
+            TimerItem(id = "t_1000", label = s1000.title, durationSeconds = 2700L, fromSchedule = true, scheduleId = s1000.id, groupName = "College")
+        )
+
+        val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = timers,
+            schedules = schedules,
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            tagFilter = BuiltInTags.COLLEGE
+        )
+
+        // User enables Auto-Start at 09:15 AM (late for both 08:00 and 09:00, before 10:00)
+        val now915 = 9L * 3600L + 15L * 60L
+        val minStart915 = now915 - ScheduledMultiTimerPlanner.AUTO_START_GRACE_SECONDS
+
+        // 1. Auto-trigger at 09:15 AM MUST NOT retroactively start 08:00 or 09:00
+        val at915 = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = emptyList(),
+            triggeredSlotKeys = emptySet(),
+            dismissedSlotKeys = emptySet(),
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = now915,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            minStartSecondsOfDay = minStart915
+        )
+        assertTrue(at915.newlyStartedRuns.isEmpty())
+
+        // 2. Display partition places 10:00 AM as #1 upcoming and marks 08:00 & 09:00 as skipped earlier
+        val partition = ScheduledMultiTimerPlanner.partitionTimelineForDisplay(
+            timeline = timeline,
+            activeTimers = emptyList(),
+            nowSecondsOfDay = now915,
+            minStartSecondsOfDay = minStart915
+        )
+        assertEquals(listOf("sched_1000"), partition.upcomingOrActive.map { it.scheduleId })
+        assertEquals(listOf("sched_800", "sched_900"), partition.skippedEarlierToday.map { it.scheduleId })
+
+        // 3. OS background completion alarms ONLY arm 10:00 AM (not 08:00 or 09:00)
+        val osAlarms = ScheduledMultiTimerPlanner.computeOsTimerAlarms(
+            activeTimers = emptyList(),
+            timeline = timeline,
+            autoStartEnabled = true,
+            dismissedSlotKeys = emptySet(),
+            nowSecondsOfDay = now915,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            minStartSecondsOfDay = minStart915
+        )
+        assertEquals(listOf("sched_1000"), osAlarms.map { it.alertId })
+
+        // 4. At 10:00:00 AM -> 10:00 AM auto-starts automatically!
+        val at1000 = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = timeline,
+            activeTimers = emptyList(),
+            triggeredSlotKeys = emptySet(),
+            dismissedSlotKeys = emptySet(),
+            autoStartUnqueuedEntries = true,
+            nowSecondsOfDay = 10L * 3600L,
+            nowEpochMillis = baseEpochMillis + 2_700_000L,
+            todayKey = today,
+            minStartSecondsOfDay = minStart915
+        )
+        assertEquals(1, at1000.newlyStartedRuns.size)
+        assertEquals("sched_1000", at1000.newlyStartedRuns.first().scheduleId)
+
+        // 5. Batch launch ("Run / Arm Selected") at 09:15 AM skips 08:00 & 09:00 and ONLY arms 10:00 AM
+        val batch = ScheduledMultiTimerPlanner.planBatchLaunch(
+            timersToLaunch = timers,
+            schedules = schedules,
+            existingActiveTimers = emptyList(),
+            nowSecondsOfDay = now915,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertEquals(0, batch.startedNowCount)
+        assertEquals(2, batch.skippedPastCount)
+        assertEquals(listOf("sched_1000"), batch.armedUpcomingRuns.map { it.scheduleId })
+    }
+
+    @Test
+    fun scheduleSyncNeverMixesIdenticalTitlesAcrossDifferentTagsAndMatchesCanonicalCustomTagAliases() {
+        val dstlTag = CustomTag(id = "tag_firestore_abc", name = "DSTL PUT")
+        val customTags = listOf(dstlTag)
+
+        // Both College and DSTL PUT have a schedule titled "Study Block" (AI-imported DSTL PUT uses name alias "dstl put")
+        val collegeStudy = ScheduleItem(
+            id = "sched_college_study",
+            title = "Study Block",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 10L * 60L,
+            durationMinutes = 30L,
+            enabled = true
+        )
+        val dstlStudy = ScheduleItem(
+            id = "sched_dstl_study",
+            title = "Study Block",
+            tagId = "dstl put", // AI-pasted name alias instead of Firestore doc ID
+            timeMinutes = 10L * 60L,
+            durationMinutes = 50L,
+            enabled = true
+        )
+        val schedules = listOf(collegeStudy, dstlStudy)
+
+        val collegeTimer = TimerItem(
+            id = "t_college_study",
+            label = "Study Block",
+            durationSeconds = 30L * 60L,
+            fromSchedule = true,
+            scheduleId = collegeStudy.id,
+            groupName = "College"
+        )
+        val dstlTimer = TimerItem(
+            id = "t_dstl_study",
+            label = "Study Block",
+            durationSeconds = 50L * 60L,
+            fromSchedule = true,
+            scheduleId = dstlStudy.id,
+            groupName = "DSTL PUT"
+        )
+        val allTimers = listOf(collegeTimer, dstlTimer)
+
+        // 1. DSTL PUT timeline matches AI-alias "dstl put" schedule, uses canonical ID, and NEVER pulls College's timer/duration
+        val dstlTimeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = allTimers,
+            schedules = schedules,
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            tagFilter = dstlTag.id,
+            customTags = customTags
+        )
+        assertEquals(1, dstlTimeline.size)
+        assertEquals("sched_dstl_study", dstlTimeline.first().scheduleId)
+        assertEquals("t_dstl_study", dstlTimeline.first().timerId)
+        assertEquals(50L * 60L, dstlTimeline.first().durationSeconds)
+        assertEquals(dstlTag.id, dstlTimeline.first().tagId)
+
+        // 2. College timeline ONLY gets College's schedule & timer (30m), never DSTL PUT's 50m timer
+        val collegeTimeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = allTimers,
+            schedules = schedules,
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            tagFilter = BuiltInTags.COLLEGE,
+            customTags = customTags
+        )
+        assertEquals(1, collegeTimeline.size)
+        assertEquals("sched_college_study", collegeTimeline.first().scheduleId)
+        assertEquals("t_college_study", collegeTimeline.first().timerId)
+        assertEquals(30L * 60L, collegeTimeline.first().durationSeconds)
+
+        // 3. Saved timers filtering is strictly isolated per tag
+        assertEquals(
+            listOf("t_dstl_study"),
+            ScheduledMultiTimerPlanner.filterTimersByTag(allTimers, schedules, customTags, dstlTag.id).map { it.id }
+        )
+        assertEquals(
+            listOf("t_college_study"),
+            ScheduledMultiTimerPlanner.filterTimersByTag(allTimers, schedules, customTags, BuiltInTags.COLLEGE).map { it.id }
+        )
     }
 }

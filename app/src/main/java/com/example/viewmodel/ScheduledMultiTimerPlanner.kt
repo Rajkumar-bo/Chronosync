@@ -9,6 +9,7 @@ import com.example.data.TimerItem
 import com.example.data.formatDurationSeconds
 import com.example.data.formatTime12h
 import java.util.Calendar
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.ceil
 
@@ -43,23 +44,31 @@ data class BatchLaunchPlan(
     val updatedActiveTimers: List<ActiveTimerRun>,
     val newlyTriggeredSlotKeys: Set<String>,
     val startedNowCount: Int,
-    val armedUpcomingRuns: List<ActiveTimerRun>
+    val armedUpcomingRuns: List<ActiveTimerRun>,
+    val skippedPastCount: Int = 0
+)
+
+data class DisplayTimelinePartition(
+    val upcomingOrActive: List<ScheduledTimerEntry>,
+    val skippedEarlierToday: List<ScheduledTimerEntry>
 )
 
 /**
  * Pure-Kotlin planner that synchronizes Multi-Timer execution with schedule start times.
  *
  * Key behavior:
+ * - Strictly isolates schedules and timers per Tag (using canonical tag resolution matching SchedulesScreen).
  * - Schedule-linked timers are always ordered chronologically by schedule start time
  *   (e.g., 07:00 AM first, 07:30 AM second).
- * - When the clock reaches a schedule's exact start time, its timer automatically starts
+ * - When auto-start is enabled late in the day (e.g. at 09:15 AM with 08:00, 09:00, and 10:00 schedules),
+ *   minStartSecondsOfDay skips already-late/past slots (08:00, 09:00) and starts from the next upcoming slot (10:00).
+ * - When the clock reaches an armed schedule's exact start time, its timer automatically starts
  *   in Multi-Timer with wall-clock-accurate remaining duration.
- * - If the app is opened partway through an active schedule slot (e.g. 07:05 for a 07:00–07:30 slot),
- *   it starts with the exact remaining seconds (25:00) so it finishes on time at 07:30 AM,
- *   right when the 07:30 AM timer automatically starts second.
  * - Each daily schedule slot auto-triggers at most once per day and respects manual dismissal.
  */
 object ScheduledMultiTimerPlanner {
+
+    const val AUTO_START_GRACE_SECONDS = 60L
 
     fun currentSecondsOfDay(nowEpochMillis: Long = System.currentTimeMillis()): Long {
         val cal = Calendar.getInstance().apply { timeInMillis = nowEpochMillis }
@@ -73,21 +82,76 @@ object ScheduledMultiTimerPlanner {
         return "$todayKey|$scheduleId|${timeMinutes.coerceIn(0L, 1439L)}"
     }
 
+    private fun normalizeTagKey(raw: String): String =
+        raw.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+
     /**
-     * Resolves the linked ScheduleItem for a saved TimerItem using scheduleId first,
-     * falling back to case-insensitive title match for legacy schedule timers without an ID.
+     * Resolves any tag ID, tag display name, or AI-imported tag alias (e.g. "dstl put", "College")
+     * to its canonical tag ID so Multi-Timer tag scoping matches SchedulesScreen 100%.
+     */
+    fun canonicalTagId(
+        rawTagIdOrName: String?,
+        customTags: List<CustomTag> = emptyList()
+    ): String? {
+        val trimmed = rawTagIdOrName?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase(Locale.US)
+        val norm = normalizeTagKey(trimmed)
+        return when {
+            lower == BuiltInTags.COLLEGE || norm == "college" -> BuiltInTags.COLLEGE
+            lower == BuiltInTags.VACATION || norm == "vacation" -> BuiltInTags.VACATION
+            lower == BuiltInTags.CALL_LIST || norm == "calllist" -> BuiltInTags.CALL_LIST
+            else -> {
+                val matchedCustom = customTags.firstOrNull { tag ->
+                    tag.id.equals(trimmed, ignoreCase = true) ||
+                        tag.name.trim().equals(trimmed, ignoreCase = true) ||
+                        (norm.isNotEmpty() && (
+                            normalizeTagKey(tag.id) == norm ||
+                                normalizeTagKey(tag.name) == norm
+                            ))
+                }
+                matchedCustom?.id ?: trimmed
+            }
+        }
+    }
+
+    /**
+     * Strict canonical tag comparison (handles Firestore ID vs AI-pasted tag name aliases cleanly).
+     * When targetTagId is null/blank, returns true (All Tags overview).
+     */
+    fun matchesTag(
+        rawTagIdOrName: String?,
+        targetTagId: String?,
+        customTags: List<CustomTag> = emptyList()
+    ): Boolean {
+        val target = targetTagId?.trim().orEmpty()
+        if (target.isEmpty()) return true
+        val canonicalTarget = canonicalTagId(target, customTags) ?: return false
+        val canonicalCandidate = canonicalTagId(rawTagIdOrName, customTags) ?: return false
+        return canonicalCandidate.equals(canonicalTarget, ignoreCase = true)
+    }
+
+    /**
+     * Resolves the linked ScheduleItem for a saved TimerItem using STRICT scheduleId lookup first.
+     * Never falls back to cross-tag title matching when scheduleId is present (preventing a timer
+     * from another tag from hijacking an identically titled schedule in the current tag).
      */
     fun resolveLinkedSchedule(
         timer: TimerItem,
-        schedules: List<ScheduleItem>
+        schedules: List<ScheduleItem>,
+        customTags: List<CustomTag> = emptyList()
     ): ScheduleItem? {
         if (timer.scheduleId.isNotBlank()) {
-            val byId = schedules.firstOrNull { it.id == timer.scheduleId }
-            if (byId != null) return byId
+            return schedules.firstOrNull { it.id == timer.scheduleId }
         }
         if (timer.fromSchedule && timer.label.isNotBlank()) {
+            val timerGroupTag = canonicalTagId(timer.groupName, customTags)
             return schedules
-                .filter { it.enabled && it.title.equals(timer.label, ignoreCase = true) }
+                .filter { item ->
+                    item.enabled &&
+                        item.title.equals(timer.label, ignoreCase = true) &&
+                        (timerGroupTag == null || matchesTag(item.tagId, timerGroupTag, customTags))
+                }
                 .minByOrNull { it.timeMinutes }
         }
         return null
@@ -99,21 +163,22 @@ object ScheduledMultiTimerPlanner {
      */
     fun sortTimersChronologically(
         timers: List<TimerItem>,
-        schedules: List<ScheduleItem>
+        schedules: List<ScheduleItem>,
+        customTags: List<CustomTag> = emptyList()
     ): List<TimerItem> {
         val indexed = timers.withIndex().toList()
         return indexed.sortedWith(
             compareBy<IndexedValue<TimerItem>>(
-                { item -> if (resolveLinkedSchedule(item.value, schedules) != null) 0 else 1 },
-                { item -> resolveLinkedSchedule(item.value, schedules)?.timeMinutes ?: Long.MAX_VALUE },
-                { item -> resolveLinkedSchedule(item.value, schedules)?.sortOrder ?: Long.MAX_VALUE },
+                { item -> if (resolveLinkedSchedule(item.value, schedules, customTags) != null) 0 else 1 },
+                { item -> resolveLinkedSchedule(item.value, schedules, customTags)?.timeMinutes ?: Long.MAX_VALUE },
+                { item -> resolveLinkedSchedule(item.value, schedules, customTags)?.sortOrder ?: Long.MAX_VALUE },
                 { item -> item.index }
             )
         ).map { it.value }
     }
 
     /**
-     * Resolves which schedule Tag a TimerItem belongs to — via its linked ScheduleItem first,
+     * Resolves which canonical schedule Tag a TimerItem belongs to — via its linked ScheduleItem first,
      * falling back to matching its groupName against built-in or custom tags.
      */
     fun resolveTimerTagId(
@@ -121,25 +186,15 @@ object ScheduledMultiTimerPlanner {
         schedules: List<ScheduleItem>,
         customTags: List<CustomTag> = emptyList()
     ): String? {
-        val linked = resolveLinkedSchedule(timer, schedules)
+        val linked = resolveLinkedSchedule(timer, schedules, customTags)
         if (linked != null && linked.tagId.isNotBlank()) {
-            return linked.tagId
+            return canonicalTagId(linked.tagId, customTags)
         }
-        val group = timer.groupName.trim()
-        if (group.isBlank()) return null
-        val lower = group.lowercase()
-        return when {
-            lower == BuiltInTags.COLLEGE || lower == "college" -> BuiltInTags.COLLEGE
-            lower == BuiltInTags.VACATION || lower == "vacation" -> BuiltInTags.VACATION
-            lower == BuiltInTags.CALL_LIST || lower == "call list" || lower == "calllist" -> BuiltInTags.CALL_LIST
-            else -> customTags.firstOrNull { tag ->
-                tag.id.equals(group, ignoreCase = true) || tag.name.equals(group, ignoreCase = true)
-            }?.id
-        }
+        return canonicalTagId(timer.groupName, customTags)
     }
 
     /**
-     * Filters timers for a specific Tag (or returns all timers when tagFilter is null/blank),
+     * Filters timers strictly for a specific Tag (or returns all timers when tagFilter is null/blank),
      * always sorted chronologically by scheduled start time.
      */
     fun filterTimersByTag(
@@ -148,20 +203,22 @@ object ScheduledMultiTimerPlanner {
         customTags: List<CustomTag>,
         tagFilter: String?
     ): List<TimerItem> {
-        val scoped = if (tagFilter.isNullOrBlank()) {
+        val normalizedTarget = tagFilter?.takeIf { it.isNotBlank() }
+        val scoped = if (normalizedTarget == null) {
             timers
         } else {
             timers.filter { timer ->
-                resolveTimerTagId(timer, schedules, customTags) == tagFilter
+                val resolvedTag = resolveTimerTagId(timer, schedules, customTags)
+                resolvedTag != null && matchesTag(resolvedTag, normalizedTarget, customTags)
             }
         }
-        return sortTimersChronologically(scoped, schedules)
+        return sortTimersChronologically(scoped, schedules, customTags)
     }
 
     /**
-     * Builds the ordered daily auto-start timeline from saved schedule-linked timers and
-     * (when enabled) all active schedules directly so 7:00 AM starts first and 7:30 AM second.
-     * Optionally scoped to a single tagFilter (e.g. "college", "vacation", or a custom tag ID).
+     * Builds the ordered daily auto-start timeline strictly for the specified tagFilter
+     * (or all tags when tagFilter is null/blank).
+     * Uses canonical tag matching so custom tags and built-in tags never leak into each other.
      */
     fun buildScheduledTimeline(
         timers: List<TimerItem>,
@@ -169,7 +226,8 @@ object ScheduledMultiTimerPlanner {
         includeUnlinkedSchedules: Boolean,
         nowEpochMillis: Long,
         todayKey: String,
-        tagFilter: String? = null
+        tagFilter: String? = null,
+        customTags: List<CustomTag> = emptyList()
     ): List<ScheduledTimerEntry> {
         val normalizedTag = tagFilter?.takeIf { it.isNotBlank() }
         val eligibleSchedules = schedules.filter { item ->
@@ -177,35 +235,37 @@ object ScheduledMultiTimerPlanner {
                 item.id.isNotBlank() &&
                 !item.isExpired(nowEpochMillis) &&
                 !item.isCompletedToday(todayKey) &&
-                (normalizedTag == null || item.tagId == normalizedTag)
+                (normalizedTag == null || matchesTag(item.tagId, normalizedTag, customTags))
         }
         if (eligibleSchedules.isEmpty()) return emptyList()
 
         val eligibleById = eligibleSchedules.associateBy { it.id }
         val entriesByScheduleId = linkedMapOf<String, ScheduledTimerEntry>()
 
-        // 1. Saved timers linked to an eligible schedule
+        // 1. Saved timers strictly linked to an eligible schedule in this tag
         timers.forEach { timer ->
-            val linked = resolveLinkedSchedule(timer, eligibleSchedules) ?: return@forEach
+            val linked = resolveLinkedSchedule(timer, eligibleSchedules, customTags) ?: return@forEach
             val schedule = eligibleById[linked.id] ?: return@forEach
             if (schedule.id !in entriesByScheduleId) {
+                val resolvedTag = canonicalTagId(schedule.tagId, customTags) ?: schedule.tagId
                 entriesByScheduleId[schedule.id] = ScheduledTimerEntry(
                     scheduleId = schedule.id,
                     timerId = timer.id.ifBlank { "schedule_${schedule.id}" },
-                    label = timer.label.ifBlank { schedule.title },
+                    label = schedule.title.ifBlank { timer.label },
                     timeMinutes = schedule.timeMinutes.coerceIn(0L, 1439L),
-                    durationSeconds = timer.durationSeconds.coerceIn(1L, 86400L),
+                    durationSeconds = (schedule.durationMinutes * 60L).coerceIn(1L, 86400L),
                     sortOrder = schedule.sortOrder,
                     fromSavedTimer = true,
-                    tagId = schedule.tagId
+                    tagId = resolvedTag
                 )
             }
         }
 
-        // 2. Direct enabled schedules (even if the user hasn't tapped "Auto from Schedule" yet)
+        // 2. Direct enabled schedules in this tag (even before tapping Sync)
         if (includeUnlinkedSchedules) {
             eligibleSchedules.forEach { schedule ->
                 if (schedule.id !in entriesByScheduleId) {
+                    val resolvedTag = canonicalTagId(schedule.tagId, customTags) ?: schedule.tagId
                     entriesByScheduleId[schedule.id] = ScheduledTimerEntry(
                         scheduleId = schedule.id,
                         timerId = "schedule_${schedule.id}",
@@ -214,7 +274,7 @@ object ScheduledMultiTimerPlanner {
                         durationSeconds = (schedule.durationMinutes * 60L).coerceIn(1L, 86400L),
                         sortOrder = schedule.sortOrder,
                         fromSavedTimer = false,
-                        tagId = schedule.tagId
+                        tagId = resolvedTag
                     )
                 }
             }
@@ -224,14 +284,49 @@ object ScheduledMultiTimerPlanner {
             compareBy<ScheduledTimerEntry>(
                 { it.timeMinutes },
                 { it.sortOrder },
-                { it.label.lowercase() }
+                { it.label.lowercase(Locale.US) }
             )
+        )
+    }
+
+    /**
+     * Partitions a tag's timeline for display so upcoming schedules starting from now (e.g. 10:00 AM)
+     * appear FIRST as #1, while earlier passed/late schedules (e.g. 8:00 AM, 9:00 AM) are separated cleanly.
+     */
+    fun partitionTimelineForDisplay(
+        timeline: List<ScheduledTimerEntry>,
+        activeTimers: List<ActiveTimerRun>,
+        nowSecondsOfDay: Long,
+        minStartSecondsOfDay: Long? = null
+    ): DisplayTimelinePartition {
+        val cutoff = minStartSecondsOfDay ?: (nowSecondsOfDay - AUTO_START_GRACE_SECONDS).coerceAtLeast(0L)
+        val runningScheduleIds = activeTimers
+            .filter { !it.finished && (it.running || it.waitingForSchedule) && it.scheduleId.isNotBlank() }
+            .map { it.scheduleId }
+            .toSet()
+
+        val upcomingOrActive = mutableListOf<ScheduledTimerEntry>()
+        val skippedEarlier = mutableListOf<ScheduledTimerEntry>()
+        timeline.forEach { entry ->
+            if (entry.scheduleId in runningScheduleIds || entry.startSecondsOfDay >= cutoff) {
+                upcomingOrActive.add(entry)
+            } else {
+                skippedEarlier.add(entry)
+            }
+        }
+        return DisplayTimelinePartition(
+            upcomingOrActive = upcomingOrActive,
+            skippedEarlierToday = skippedEarlier
         )
     }
 
     /**
      * Evaluates whether any waiting or scheduled timer should start automatically at the
      * current wall-clock time.
+     *
+     * When [minStartSecondsOfDay] is provided (set when the user turns on Auto-Start at a given time,
+     * e.g. 09:15 AM), any schedule whose start time is earlier than [minStartSecondsOfDay] (e.g. 08:00
+     * and 09:00) is skipped so auto-start begins cleanly from the next upcoming schedule (e.g. 10:00).
      */
     fun evaluateAutoTriggers(
         timeline: List<ScheduledTimerEntry>,
@@ -242,6 +337,7 @@ object ScheduledMultiTimerPlanner {
         nowSecondsOfDay: Long,
         nowEpochMillis: Long,
         todayKey: String,
+        minStartSecondsOfDay: Long? = null,
         runIdGenerator: () -> String = { UUID.randomUUID().toString() }
     ): AutoTriggerPlan {
         val timelineByScheduleId = timeline.associateBy { it.scheduleId }
@@ -257,6 +353,7 @@ object ScheduledMultiTimerPlanner {
                 val effectiveTimeMinutes = syncedEntry?.timeMinutes ?: run.scheduledTimeMinutes
                 val effectiveTotalSeconds = syncedEntry?.durationSeconds ?: run.totalSeconds
                 val effectiveLabel = syncedEntry?.label ?: run.label
+                val effectiveTagId = syncedEntry?.tagId?.takeIf { it.isNotBlank() } ?: run.tagId
 
                 if (effectiveTimeMinutes == null) {
                     run
@@ -277,6 +374,7 @@ object ScheduledMultiTimerPlanner {
                             remainingSeconds = remaining,
                             running = true,
                             finished = false,
+                            tagId = effectiveTagId,
                             scheduledTimeMinutes = effectiveTimeMinutes,
                             waitingForSchedule = false,
                             autoStarted = true,
@@ -292,6 +390,7 @@ object ScheduledMultiTimerPlanner {
                             label = effectiveLabel,
                             totalSeconds = effectiveTotalSeconds,
                             remainingSeconds = effectiveTotalSeconds,
+                            tagId = effectiveTagId,
                             scheduledTimeMinutes = effectiveTimeMinutes,
                             slotKey = key
                         )
@@ -300,12 +399,16 @@ object ScheduledMultiTimerPlanner {
             }
         }
 
-        // Step 2: Auto-start any timeline entry whose window [startSec, endSec) is active right now.
+        // Step 2: Auto-start any timeline entry whose window [startSec, endSec) is active right now
+        // AND whose start time is >= minStartSecondsOfDay (so late/past schedules are skipped).
         val additionalRuns = mutableListOf<ActiveTimerRun>()
         if (autoStartUnqueuedEntries) {
             for (entry in timeline) {
                 val startSec = entry.startSecondsOfDay
                 val endSec = entry.endSecondsOfDay
+                if (minStartSecondsOfDay != null && startSec < minStartSecondsOfDay) {
+                    continue
+                }
                 if (nowSecondsOfDay !in startSec until endSec) continue
 
                 val key = slotKey(todayKey, entry.scheduleId, entry.timeMinutes)
@@ -357,10 +460,12 @@ object ScheduledMultiTimerPlanner {
 
     /**
      * Plans a 1-click batch launch ("Run Selected" / "Run All"):
-     * - Upcoming schedule-linked timers are queued in chronological order (7:00 AM first, 7:30 AM second)
-     *   and automatically start when their exact schedule time arrives.
-     * - Currently active schedule-linked timers start immediately with wall-clock-synced remaining time.
-     * - Manual timers or already-passed schedule timers start immediately.
+     * - Upcoming schedule-linked timers (e.g. 10:00 AM) are queued in chronological order and
+     *   automatically start when their exact schedule time arrives.
+     * - Schedule-linked timers starting right now (within AUTO_START_GRACE_SECONDS) start immediately.
+     * - Already-late / already-passed schedule-linked timers (e.g. 8:00 AM, 9:00 AM when it is 9:15+ AM)
+     *   are SKIPPED instead of firing late; users can still start any single timer manually via its Play button.
+     * - Manual timers (not linked to a schedule) start immediately.
      */
     fun planBatchLaunch(
         timersToLaunch: List<TimerItem>,
@@ -372,16 +477,19 @@ object ScheduledMultiTimerPlanner {
         customTags: List<CustomTag> = emptyList(),
         runIdGenerator: () -> String = { UUID.randomUUID().toString() }
     ): BatchLaunchPlan {
-        val sortedTimers = sortTimersChronologically(timersToLaunch, schedules)
+        val sortedTimers = sortTimersChronologically(timersToLaunch, schedules, customTags)
         val newlyCreated = mutableListOf<ActiveTimerRun>()
         val newlyTriggered = mutableSetOf<String>()
         val armedUpcoming = mutableListOf<ActiveTimerRun>()
         var startedNowCount = 0
+        var skippedPastCount = 0
+        val lateCutoffSec = (nowSecondsOfDay - AUTO_START_GRACE_SECONDS).coerceAtLeast(0L)
 
         for (timer in sortedTimers) {
-            val linked = resolveLinkedSchedule(timer, schedules)
+            val linked = resolveLinkedSchedule(timer, schedules, customTags)
                 ?.takeIf { it.enabled && !it.isExpired(nowEpochMillis) }
-            val resolvedTag = linked?.tagId ?: resolveTimerTagId(timer, schedules, customTags).orEmpty()
+            val resolvedTag = linked?.let { canonicalTagId(it.tagId, customTags) ?: it.tagId }
+                ?: resolveTimerTagId(timer, schedules, customTags).orEmpty()
             val duration = timer.durationSeconds.coerceAtLeast(1L)
 
             if (linked != null) {
@@ -403,7 +511,7 @@ object ScheduledMultiTimerPlanner {
                         val armed = ActiveTimerRun(
                             runId = runIdGenerator(),
                             timerId = timer.id,
-                            label = timer.label,
+                            label = linked.title.ifBlank { timer.label },
                             totalSeconds = duration,
                             remainingSeconds = duration,
                             running = false,
@@ -420,12 +528,12 @@ object ScheduledMultiTimerPlanner {
                         armedUpcoming.add(armed)
                     }
 
-                    nowSecondsOfDay in startSec until endSec -> {
+                    startSec >= lateCutoffSec && nowSecondsOfDay in startSec until endSec -> {
                         val remaining = (endSec - nowSecondsOfDay).coerceIn(1L, duration)
                         val active = ActiveTimerRun(
                             runId = runIdGenerator(),
                             timerId = timer.id,
-                            label = timer.label,
+                            label = linked.title.ifBlank { timer.label },
                             totalSeconds = duration,
                             remainingSeconds = remaining,
                             running = true,
@@ -444,24 +552,8 @@ object ScheduledMultiTimerPlanner {
                     }
 
                     else -> {
-                        val active = ActiveTimerRun(
-                            runId = runIdGenerator(),
-                            timerId = timer.id,
-                            label = timer.label,
-                            totalSeconds = duration,
-                            remainingSeconds = duration,
-                            running = true,
-                            finished = false,
-                            scheduleId = linked.id,
-                            tagId = resolvedTag,
-                            scheduledTimeMinutes = linked.timeMinutes.coerceIn(0L, 1439L),
-                            waitingForSchedule = false,
-                            autoStarted = false,
-                            targetEndEpochMillis = nowEpochMillis + duration * 1000L,
-                            slotKey = ""
-                        )
-                        newlyCreated.add(active)
-                        startedNowCount++
+                        // Already late / past schedule time today (e.g. 8:00 & 9:00 when tapping at 9:15/9:40) -> skip
+                        skippedPastCount++
                     }
                 }
             } else {
@@ -486,7 +578,8 @@ object ScheduledMultiTimerPlanner {
             updatedActiveTimers = combined,
             newlyTriggeredSlotKeys = newlyTriggered,
             startedNowCount = startedNowCount,
-            armedUpcomingRuns = armedUpcoming
+            armedUpcomingRuns = armedUpcoming,
+            skippedPastCount = skippedPastCount
         )
     }
 
@@ -533,7 +626,7 @@ object ScheduledMultiTimerPlanner {
     /**
      * Keeps active multi-timer cards neatly ordered:
      * 1. Running / Paused timers (scheduled ones in chronological order, e.g. 7:00 before 7:30)
-     * 2. Waiting-for-schedule timers in chronological order (e.g. 7:00 first, 7:30 second)
+     * 2. Waiting-for-schedule timers in chronological order (e.g. 10:00 first, 11:00 second)
      * 3. Completed timers at the bottom
      */
     fun sortActiveRuns(runs: List<ActiveTimerRun>): List<ActiveTimerRun> {
@@ -595,7 +688,8 @@ object ScheduledMultiTimerPlanner {
     /**
      * Computes exact wall-clock OS AlarmManager triggers for:
      * 1. Every currently running timer (manual or schedule-linked), and
-     * 2. Today's upcoming schedule-linked timers (when auto-start is enabled and not paused/dismissed),
+     * 2. Today's upcoming schedule-linked timers for the single active auto-start tag
+     *    (skipping any slots earlier than minStartSecondsOfDay, paused, or dismissed),
      *    so a 30-minute timer still rings and vibrates right on time even if the screen is off.
      */
     fun computeOsTimerAlarms(
@@ -605,16 +699,13 @@ object ScheduledMultiTimerPlanner {
         dismissedSlotKeys: Set<String>,
         nowSecondsOfDay: Long,
         nowEpochMillis: Long,
-        todayKey: String
+        todayKey: String,
+        minStartSecondsOfDay: Long? = null
     ): List<PlannedOsTimerAlarm> {
         val plannedById = linkedMapOf<String, PlannedOsTimerAlarm>()
-        val controlledScheduleIds = mutableSetOf<String>()
 
         // 1. All currently running timers
         activeTimers.forEach { run ->
-            if (run.scheduleId.isNotBlank()) {
-                controlledScheduleIds.add(run.scheduleId)
-            }
             if (run.running && !run.finished && !run.waitingForSchedule) {
                 val endMillis = run.targetEndEpochMillis
                     ?: (nowEpochMillis + run.remainingSeconds.coerceAtLeast(1L) * 1000L)
@@ -629,15 +720,18 @@ object ScheduledMultiTimerPlanner {
             }
         }
 
-        // 2. Upcoming/waiting schedule-linked timers today (not paused, not dismissed, not finished)
+        // 2. Upcoming/waiting schedule-linked timers today for the active auto-start tag ONLY
         if (autoStartEnabled) {
             timeline.forEach { entry ->
+                if (minStartSecondsOfDay != null && entry.startSecondsOfDay < minStartSecondsOfDay) {
+                    return@forEach
+                }
                 val key = slotKey(todayKey, entry.scheduleId, entry.timeMinutes)
                 if (key in dismissedSlotKeys) return@forEach
 
                 // If user has an in-app card for this schedule that is paused or finished, do not re-arm OS alarm
                 val existingCard = activeTimers.firstOrNull { it.scheduleId == entry.scheduleId }
-                if (existingCard != null && (!existingCard.waitingForSchedule)) {
+                if (existingCard != null && !existingCard.waitingForSchedule) {
                     return@forEach
                 }
 
@@ -656,7 +750,7 @@ object ScheduledMultiTimerPlanner {
             }
         }
 
-        // Also cover explicitly armed waitingForSchedule cards even if global auto-start is toggled off
+        // 3. Also cover explicitly armed waitingForSchedule cards even if auto-start is toggled off
         activeTimers.forEach { run ->
             if (run.waitingForSchedule && !run.finished && run.scheduledTimeMinutes != null) {
                 val endSec = run.scheduledTimeMinutes.coerceIn(0L, 1439L) * 60L + run.totalSeconds.coerceAtLeast(1L)
@@ -709,7 +803,8 @@ object ScheduledMultiTimerPlanner {
         timeline: List<ScheduledTimerEntry>,
         autoStartEnabled: Boolean,
         nowSecondsOfDay: Long,
-        nowEpochMillis: Long
+        nowEpochMillis: Long,
+        minStartSecondsOfDay: Long? = null
     ): TimerStatusNotificationSummary? {
         val running = activeTimers.filter { it.running && !it.finished && !it.waitingForSchedule }
         if (running.isNotEmpty()) {
@@ -757,7 +852,8 @@ object ScheduledMultiTimerPlanner {
         }
 
         if (autoStartEnabled) {
-            val upcoming = timeline.filter { it.startSecondsOfDay > nowSecondsOfDay }
+            val effectiveCutoff = maxOf(nowSecondsOfDay, minStartSecondsOfDay ?: 0L)
+            val upcoming = timeline.filter { it.startSecondsOfDay > effectiveCutoff }
             if (upcoming.isNotEmpty()) {
                 val next = upcoming.first()
                 val timeText = formatTime12h(next.timeMinutes)
