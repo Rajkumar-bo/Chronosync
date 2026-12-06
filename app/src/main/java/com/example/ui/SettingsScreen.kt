@@ -1,3 +1,40 @@
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.example.updater.DevUpdater
+import kotlinx.coroutines.launch
+    onOpenExportOptions: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf("Checks rolling dev build for updates") }
+    var currentVersionCode by remember { mutableStateOf(1) }
+
+    LaunchedEffect(context) {
+        try {
+            val pInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            currentVersionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                pInfo.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                pInfo.versionCode
+            }
+            currentVersionCode = 1
+        }
+    }
 package com.example.ui
 
 import androidx.compose.foundation.background
@@ -12,7 +49,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,26 +59,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -72,8 +99,6 @@ import com.example.ui.theme.NamedColorPalette
 
 @Composable
 fun SettingsScreen(
-    isGuestMode: Boolean,
-    isSigningIn: Boolean,
     userDisplayName: String,
     userEmail: String,
     preferences: AppPreferences,
@@ -81,23 +106,13 @@ fun SettingsScreen(
     onUpdateSectionColorByName: (SectionKey, String) -> Unit,
     onResetAllColors: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
-    darkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
-    onSignInWithGoogle: () -> Unit,
-    onExitGuestMode: () -> Unit,
     onSignOut: () -> Unit,
     exportSummaryText: String,
-    onQuickExportJson: () -> Unit,
     onQuickExportCsv: () -> Unit,
     onQuickExportPdf: () -> Unit,
-    onImportScheduleFile: () -> Unit,
-    onOpenExportOptions: () -> Unit,
-    aiProviderSummary: String = "Built-in Gemini • gemini-3.8-flash",
-    onOpenAiProviderSetup: () -> Unit = {}
-) {
     val sectionColors = LocalSectionColors.current
-    val haptics = rememberChronoHaptics()
     val settingsAccent = sectionColors.settings
     val onSettingsAccent = NamedColorPalette.onColorFor(settingsAccent)
 
@@ -147,76 +162,14 @@ fun SettingsScreen(
             }
         }
 
-        // AI Engine & Connect Any AI Card
+        // Google Account & Auto-Sync / Backup Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, sectionColors.ai.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(sectionColors.ai.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = null,
-                                tint = sectionColors.ai
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("AI Engine & Connect Any AI", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Active: $aiProviderSummary",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = sectionColors.ai,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Switch between Built-in Gemini Cloud, Gemini API Key, OpenAI, Claude, Groq, OpenRouter, Custom URL, or External AI Bridge",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = {
-                            haptics.tick()
-                            onOpenAiProviderSetup()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = sectionColors.ai),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("settings_ai_provider_button")
-                    ) {
-                        Text(
-                            text = "Configure AI / API Keys",
-                            color = NamedColorPalette.onColorFor(sectionColors.ai),
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        // Account & Storage Mode Card (Google Cloud Sync or Local Mode without Gmail)
-        item {
-            val statusAccent = if (isGuestMode) settingsAccent else Color(0xFF10B981)
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, statusAccent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                    .border(1.dp, Color(0xFF10B981).copy(alpha = 0.35f), RoundedCornerShape(20.dp))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -229,143 +182,79 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .size(42.dp)
                                     .clip(CircleShape)
-                                    .background(statusAccent.copy(alpha = 0.18f)),
+                                    .background(Color(0xFF10B981).copy(alpha = 0.18f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = if (isGuestMode) Icons.Filled.PhoneAndroid else Icons.Filled.CloudDone,
-                                    contentDescription = null,
-                                    tint = statusAccent
-                                )
+                                Icon(Icons.Filled.CloudDone, contentDescription = null, tint = Color(0xFF10B981))
                             }
                             Spacer(Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = if (isGuestMode) "Local Mode (No Gmail)" else userDisplayName.ifBlank { "Google Account" },
+                                    text = userDisplayName.ifBlank { "Google Account" },
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = if (isGuestMode) "All data is stored privately on this device"
-                                    else userEmail.ifBlank { "Signed in with Google" },
+                                    text = userEmail.ifBlank { "Signed in with Google" },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
                                     text = lastSyncStatus,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = statusAccent
+                                    color = Color(0xFF10B981)
                                 )
                             }
                         }
                     }
 
-                    if (isGuestMode) {
-                        Text(
-                            text = "You're using ChronoSync without a Gmail account. Sign in with Google anytime if you want automatic cloud sync across devices.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    haptics.confirm()
-                                    onSignInWithGoogle()
-                                },
-                                enabled = !isSigningIn,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_google_sign_in_button"),
-                                colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
-                            ) {
-                                if (isSigningIn) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = onSettingsAccent,
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Filled.Login,
-                                        contentDescription = null,
-                                        tint = onSettingsAccent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (isSigningIn) "Signing in..." else "Sign in Google",
-                                    color = onSettingsAccent
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    haptics.tick()
-                                    onExitGuestMode()
-                                },
-                                enabled = !isSigningIn,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("exit_guest_mode_button")
-                            ) {
-                                Text("Login Screen")
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto-Sync & Cloud Backup", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Restores all data automatically on any device you install ChronoSync on",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = preferences.autoSyncEnabled,
-                                onCheckedChange = {
-                                    haptics.toggle(it)
-                                    onToggleAutoSync(it)
-                                },
-                                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF10B981))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Sync & Cloud Backup", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Restores all data automatically on any device you install ChronoSync on",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Switch(
+                            checked = preferences.autoSyncEnabled,
+                            onCheckedChange = onToggleAutoSync,
+                            colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF10B981))
+                        )
+                    }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    haptics.confirm()
-                                    onSyncNow()
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("sync_backup_now_button"),
-                                colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
-                            ) {
-                                Icon(Icons.Filled.CloudSync, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Backup Now", color = onSettingsAccent)
-                            }
-                            OutlinedButton(
-                                onClick = onSignOut,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("sign_out_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Sign Out")
-                            }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onSyncNow,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sync_backup_now_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
+                        ) {
+                            Icon(Icons.Filled.CloudSync, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Backup Now", color = onSettingsAccent)
+                        }
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sign_out_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sign Out")
                         }
                     }
                 }
             }
         }
 
-        // Portable Local Backup: Export & Import (JSON, CSV, PDF) Card
+        // Export Records (CSV & PDF) Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -392,9 +281,9 @@ fun SettingsScreen(
                             }
                             Spacer(Modifier.width(12.dp))
                             Column {
-                                Text("Local Backup: Export & Import", style = MaterialTheme.typography.titleMedium)
+                                Text("Export Records (CSV & PDF)", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = "Export JSON, CSV, or PDF locally and restore anytime without cloud reliance",
+                                    text = "Download scheduled events & history for external record keeping",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -407,162 +296,69 @@ fun SettingsScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = {
-                                haptics.confirm()
-                                onQuickExportJson()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_export_json_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
-                        ) {
-                            Icon(Icons.Filled.Code, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("JSON", color = onSettingsAccent, style = MaterialTheme.typography.labelLarge)
-                        }
-                        Button(
-                            onClick = {
-                                haptics.confirm()
-                                onQuickExportCsv()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            onClick = onQuickExportCsv,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("settings_export_csv_button"),
                             colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
                         ) {
-                            Icon(Icons.Filled.TableChart, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("CSV", color = onSettingsAccent, style = MaterialTheme.typography.labelLarge)
+                            Icon(Icons.Filled.TableChart, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export CSV", color = onSettingsAccent)
                         }
                         Button(
-                            onClick = {
-                                haptics.tick()
-                                onQuickExportPdf()
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            onClick = onQuickExportPdf,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("settings_export_pdf_button"),
                             colors = ButtonDefaults.buttonColors(containerColor = settingsAccent)
                         ) {
-                            Icon(Icons.Filled.PictureAsPdf, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("PDF", color = onSettingsAccent, style = MaterialTheme.typography.labelLarge)
+                            Icon(Icons.Filled.PictureAsPdf, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export PDF", color = onSettingsAccent)
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = {
-                                haptics.tick()
-                                onImportScheduleFile()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_import_schedule_button")
-                        ) {
-                            Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Import JSON/CSV")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                haptics.tick()
-                                onOpenExportOptions()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_customize_export_button")
-                        ) {
-                            Text("Options & Share")
-                        }
+                    OutlinedButton(
+                        onClick = onOpenExportOptions,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_customize_export_button")
+                    ) {
+                        Text("Customize Sections & Share File")
                     }
                 }
             }
         }
 
-        // Material 3 Light / Dark Theme Switcher Card
+        // Appearance Mode Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, settingsAccent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
-                    .testTag("theme_switcher_card")
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(
-                                imageVector = if (darkTheme) Icons.Filled.DarkMode else Icons.Filled.LightMode,
-                                contentDescription = null,
-                                tint = settingsAccent
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text("App Theme (Material 3)", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = if (darkTheme) "Dark color scheme active" else "Light color scheme active",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.DarkMode, contentDescription = null, tint = settingsAccent)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("Dark Obsidian Surface", style = MaterialTheme.typography.titleSmall)
+                            Text("Toggle between Obsidian Dark & Editorial Light", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Switch(
-                            checked = darkTheme,
-                            onCheckedChange = {
-                                haptics.toggle(it)
-                                onToggleDarkTheme(it)
-                            },
-                            modifier = Modifier.testTag("dark_theme_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedTrackColor = settingsAccent,
-                                checkedThumbColor = onSettingsAccent
-                            )
-                        )
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ThemeModeOptionCard(
-                            label = "Light Mode",
-                            icon = Icons.Filled.LightMode,
-                            selected = !darkTheme,
-                            accentColor = settingsAccent,
-                            testTagName = "theme_option_light",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptics.toggle(false)
-                                onToggleDarkTheme(false)
-                            }
-                        )
-                        ThemeModeOptionCard(
-                            label = "Dark Mode",
-                            icon = Icons.Filled.DarkMode,
-                            selected = darkTheme,
-                            accentColor = settingsAccent,
-                            testTagName = "theme_option_dark",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptics.toggle(true)
-                                onToggleDarkTheme(true)
-                            }
-                        )
-                    }
+                    Switch(
+                        checked = preferences.darkTheme,
+                        onCheckedChange = onToggleDarkTheme,
+                        modifier = Modifier.testTag("dark_theme_switch")
+                    )
                 }
             }
         }
@@ -583,10 +379,7 @@ fun SettingsScreen(
                     )
                 }
                 TextButton(
-                    onClick = {
-                        haptics.tick()
-                        onResetAllColors()
-                    },
+                    onClick = onResetAllColors,
                     modifier = Modifier.testTag("reset_colors_button")
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -601,10 +394,7 @@ fun SettingsScreen(
             SectionColorNameEditorCard(
                 section = section,
                 savedColorName = preferences.colorNameFor(section),
-                onApplyColorName = { newName ->
-                    haptics.confirm()
-                    onUpdateSectionColorByName(section, newName)
-                }
+                onApplyColorName = { newName -> onUpdateSectionColorByName(section, newName) }
             )
         }
     }
@@ -729,50 +519,81 @@ private fun SectionColorNameEditorCard(
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun ThemeModeOptionCard(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    accentColor: Color,
-    testTagName: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val onAccent = NamedColorPalette.onColorFor(accentColor)
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) accentColor else MaterialTheme.colorScheme.surfaceVariant,
-        modifier = modifier
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) accentColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(14.dp)
-            )
-            .testTag(testTagName)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (selected) onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) onAccent else MaterialTheme.colorScheme.onSurface
-            )
+        // Developer Auto-Update Card
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = settingsAccent)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Developer Auto-Update", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                updateStatusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (checkingUpdate) return@OutlinedButton
+                            checkingUpdate = true
+                            updateStatusText = "Checking remote build metadata..."
+                            scope.launch {
+                                try {
+                                    val remote = DevUpdater.fetchRemoteBuild()
+                                    if (remote == null) {
+                                        updateStatusText = "No release metadata found yet (push to main first)"
+                                    } else if (remote.versionCode > currentVersionCode) {
+                                        updateStatusText = "Downloading " + remote.versionName + " (v" + remote.versionCode + ")..."
+                                        val apk = DevUpdater.downloadApk(context, remote.assetName)
+                                        if (apk != null) {
+                                            updateStatusText = "Attempting silent install via Shizuku..."
+                                            val installedSilently = DevUpdater.trySilentShizukuInstall(context, apk)
+                                            if (!installedSilently) {
+                                                updateStatusText = "Launching installer for " + remote.versionName + "..."
+                                                DevUpdater.launchSystemInstaller(context, apk)
+                                            }
+                                        } else {
+                                            updateStatusText = "APK download failed for " + remote.versionName
+                                    } else {
+                                        updateStatusText = "Up to date (local v" + currentVersionCode + " vs remote v" + remote.versionCode + ")"
+                                    }
+                                } catch (_: Exception) {
+                                    updateStatusText = "Update check failed"
+                                } finally {
+                                    checkingUpdate = false
+                                }
+                            }
+                        },
+                        enabled = !checkingUpdate,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_check_dev_update_button")
+                    ) {
+                        if (checkingUpdate) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Checking Dev Build...")
+                        } else {
+                            Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Check Dev Update")
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -3,4 +3,7 @@
     <cache-path
         name="chronosync_exports"
         path="exports/" />
+    <cache-path
+        name="chronosync_updates"
+        path="updates/" />
 </paths>
