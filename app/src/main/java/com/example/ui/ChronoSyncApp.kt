@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -59,6 +60,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -82,13 +84,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.alarm.AlarmScheduler
+import com.example.alarm.NotificationPermissionHelper
 import com.example.data.AiCustomizerService
 import com.example.data.AiProviderStore
 import com.example.data.BuiltInTags
@@ -322,45 +328,125 @@ private fun AuthenticatedChronoWorkspace(
         currentTab = MainTab.SCHEDULES
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     var notificationsGranted by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-            } else true
-        )
+        mutableStateOf(NotificationPermissionHelper.isNotificationPermissionGranted(context))
     }
-
+    var canScheduleExactAlarms by remember {
+        mutableStateOf(viewModel.canScheduleExactAlarms())
+    }
+    var notificationsPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
+    var showNotificationRationaleDialog by remember { mutableStateOf(false) }
+    var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingPreviewEarlyAlert by remember { mutableStateOf(false) }
     var hasAutoPromptedNotifications by rememberSaveable { mutableStateOf(false) }
+
+    // Re-check Notification & Exact Alarm permissions whenever user returns from Android Settings
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowGranted = NotificationPermissionHelper.isNotificationPermissionGranted(context)
+                val wasGranted = notificationsGranted
+                notificationsGranted = nowGranted
+                canScheduleExactAlarms = viewModel.canScheduleExactAlarms()
+                if (nowGranted) {
+                    notificationsPermanentlyDenied = false
+                    if (!wasGranted) {
+                        viewModel.refreshStatusNotifications()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { granted ->
-            notificationsGranted = granted
-            if (granted) {
+            val effectiveGranted = granted && NotificationPermissionHelper.isNotificationPermissionGranted(context)
+            notificationsGranted = effectiveGranted
+            if (effectiveGranted) {
+                notificationsPermanentlyDenied = false
                 viewModel.refreshStatusNotifications()
+                viewModel.showNotice("Notifications enabled — timers can now ring and vibrate reliably")
+            } else {
+                val permanentlyBlocked = NotificationPermissionHelper.requiresRuntimePermission() &&
+                    !NotificationPermissionHelper.shouldShowRationale(context)
+                notificationsPermanentlyDenied = permanentlyBlocked
+                viewModel.showNotice(
+                    if (permanentlyBlocked) {
+                        "Notifications are blocked — tap Open Settings to allow timer ringing alerts"
+                    } else {
+                        "Allow notifications so timers can ring, vibrate, and show Stop Ringing controls"
+                    }
+                )
             }
-            if (granted && pendingPreviewEarlyAlert) {
+
+            if (effectiveGranted && pendingPreviewEarlyAlert) {
                 pendingPreviewEarlyAlert = false
                 viewModel.testGentleEarlyAlert()
-            } else if (!granted && pendingPreviewEarlyAlert) {
+            } else if (!effectiveGranted && pendingPreviewEarlyAlert) {
                 pendingPreviewEarlyAlert = false
                 viewModel.showNotice("Enable notification permission to receive early alerts")
             }
+
+            val deferred = pendingNotificationAction
+            pendingNotificationAction = null
+            deferred?.invoke()
         }
     )
 
-    LaunchedEffect(currentTab, notificationsGranted) {
-        if (currentTab == MainTab.CLOCK &&
-            !notificationsGranted &&
+    fun requestNotificationsForTimers(
+        showRationaleIfNeeded: Boolean = true,
+        afterDecision: (() -> Unit)? = null
+    ) {
+        val currentlyGranted = NotificationPermissionHelper.isNotificationPermissionGranted(context)
+        notificationsGranted = currentlyGranted
+        if (currentlyGranted) {
+            afterDecision?.invoke()
+            return
+        }
+        if (!NotificationPermissionHelper.requiresRuntimePermission()) {
+            // Below Android 13, notifications can only be off if the user disabled them in system Settings
+            NotificationPermissionHelper.openAppNotificationSettings(context)
+            viewModel.showNotice("Enable notifications in Settings so timers can ring reliably")
+            afterDecision?.invoke()
+            return
+        }
+
+        val runtimeGranted = NotificationPermissionHelper.isRuntimePermissionGranted(context)
+        if (runtimeGranted || notificationsPermanentlyDenied) {
+            // Either runtime permission is granted but master system toggle is off, or permanently denied
+            NotificationPermissionHelper.openAppNotificationSettings(context)
+            viewModel.showNotice("Enable notifications in Settings so timers can ring reliably")
+            afterDecision?.invoke()
+            return
+        }
+
+        if (showRationaleIfNeeded && NotificationPermissionHelper.shouldShowRationale(context)) {
+            pendingNotificationAction = afterDecision
+            showNotificationRationaleDialog = true
+        } else {
+            pendingNotificationAction = afterDecision
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Proactively request POST_NOTIFICATIONS on Android 13+ when entering the app or Clock tab
+    LaunchedEffect(hasAutoPromptedNotifications, notificationsGranted) {
+        if (!notificationsGranted &&
             !hasAutoPromptedNotifications &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            NotificationPermissionHelper.requiresRuntimePermission()
         ) {
             hasAutoPromptedNotifications = true
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (NotificationPermissionHelper.shouldShowRationale(context)) {
+                showNotificationRationaleDialog = true
+            } else {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -841,11 +927,10 @@ private fun AuthenticatedChronoWorkspace(
                                 ringingAlert = ringingAlert,
                                 preferences = preferences,
                                 notificationsGranted = notificationsGranted,
-                                canScheduleExactAlarms = viewModel.canScheduleExactAlarms(),
+                                notificationsPermanentlyDenied = notificationsPermanentlyDenied,
+                                canScheduleExactAlarms = canScheduleExactAlarms,
                                 onRequestNotifications = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
+                                    requestNotificationsForTimers(showRationaleIfNeeded = true)
                                 },
                                 onOpenExactAlarmSettings = viewModel::openExactAlarmSettings,
                                 onAddManualAlarm = viewModel::addManualAlarm,
@@ -863,27 +948,95 @@ private fun AuthenticatedChronoWorkspace(
                                 onAddManualTimer = viewModel::addManualTimer,
                                 onAutoSetTimersFromSchedule = { viewModel.autoSetTimersFromSchedule() },
                                 onToggleTimerBatchSelection = viewModel::toggleTimerBatchSelection,
-                                onStartSingleTimer = viewModel::startSingleTimer,
-                                onLaunchSelectedTimersOneClick = { viewModel.launchSelectedTimersOneClick() },
-                                onLaunchAllTimersOneClick = { viewModel.launchAllTimersOneClick() },
+                                onStartSingleTimer = { timer ->
+                                    if (!notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.startSingleTimer(timer)
+                                        }
+                                    } else {
+                                        viewModel.startSingleTimer(timer)
+                                    }
+                                },
+                                onLaunchSelectedTimersOneClick = {
+                                    if (!notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.launchSelectedTimersOneClick()
+                                        }
+                                    } else {
+                                        viewModel.launchSelectedTimersOneClick()
+                                    }
+                                },
+                                onLaunchAllTimersOneClick = {
+                                    if (!notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.launchAllTimersOneClick()
+                                        }
+                                    } else {
+                                        viewModel.launchAllTimersOneClick()
+                                    }
+                                },
                                 onDeleteTimer = viewModel::deleteTimer,
                                 onToggleActiveTimerPause = viewModel::toggleActiveTimerPause,
                                 onAddMinuteToActiveTimer = viewModel::addMinuteToActiveTimer,
                                 onResetActiveTimer = viewModel::resetActiveTimer,
                                 onDismissActiveTimer = viewModel::dismissActiveTimer,
                                 onStopRinging = viewModel::stopRingingAlert,
-                                onTestTimerRing = viewModel::testTimerRing,
-                                onSetAutoStartForTag = viewModel::setAutoStartForTag,
-                                onSelectExclusiveActiveTag = viewModel::selectExclusiveActiveTag,
+                                onTestTimerRing = {
+                                    if (!notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.testTimerRing()
+                                        }
+                                    } else {
+                                        viewModel.testTimerRing()
+                                    }
+                                },
+                                onSetAutoStartForTag = { tagId, enabled ->
+                                    if (enabled &&
+                                        !notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.setAutoStartForTag(tagId, true)
+                                        }
+                                    } else {
+                                        viewModel.setAutoStartForTag(tagId, enabled)
+                                    }
+                                },
+                                onSelectExclusiveActiveTag = { tagId ->
+                                    if (tagId != null &&
+                                        !notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.selectExclusiveActiveTag(tagId)
+                                        }
+                                    } else {
+                                        viewModel.selectExclusiveActiveTag(tagId)
+                                    }
+                                },
                                 onToggleIsolateOtherTags = viewModel::setIsolateOtherTags,
                                 onTurnOffOtherTagsScheduledTimers = { viewModel.turnOffOtherTagsScheduledTimers() },
                                 onToggleEarlyAlert = { enabled ->
                                     viewModel.updateAutomationSettings(earlyAlertEnabled = enabled)
                                 },
                                 onTestEarlyAlert = {
-                                    if (!notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    if (!notificationsGranted && NotificationPermissionHelper.requiresRuntimePermission()) {
                                         pendingPreviewEarlyAlert = true
-                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        requestNotificationsForTimers(showRationaleIfNeeded = true)
                                     } else {
                                         viewModel.testGentleEarlyAlert()
                                     }
@@ -1108,6 +1261,58 @@ private fun AuthenticatedChronoWorkspace(
                 onConfirmImport = { replaceExisting ->
                     pendingImportBundle = null
                     viewModel.importScheduleBundle(bundle, replaceExistingSchedules = replaceExisting)
+                }
+            )
+        }
+
+        if (showNotificationRationaleDialog) {
+            AlertDialog(
+                onDismissRequest = {
+                    showNotificationRationaleDialog = false
+                    val deferred = pendingNotificationAction
+                    pendingNotificationAction = null
+                    deferred?.invoke()
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Filled.NotificationsActive,
+                        contentDescription = null,
+                        tint = currentAccent
+                    )
+                },
+                title = {
+                    Text("Allow Timer & Alarm Notifications")
+                },
+                text = {
+                    Text(
+                        "Android 13+ requires notification permission so ChronoSync can run its ringing alert service, vibrate reliably when the screen is off, and show Stop Ringing controls when timers start or finish."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showNotificationRationaleDialog = false
+                            if (NotificationPermissionHelper.requiresRuntimePermission()) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        modifier = Modifier.testTag("rationale_allow_notifications_button")
+                    ) {
+                        Text("Allow Notifications")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            showNotificationRationaleDialog = false
+                            val deferred = pendingNotificationAction
+                            pendingNotificationAction = null
+                            deferred?.invoke()
+                        },
+                        modifier = Modifier.testTag("rationale_dismiss_notifications_button")
+                    ) {
+                        Text("Not Now")
+                    }
                 }
             )
         }

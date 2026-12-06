@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -116,6 +117,7 @@ fun ClockScreen(
     ringingAlert: RingingAlertState?,
     preferences: AppPreferences,
     notificationsGranted: Boolean,
+    notificationsPermanentlyDenied: Boolean = false,
     canScheduleExactAlarms: Boolean,
     onRequestNotifications: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
@@ -294,26 +296,65 @@ fun ClockScreen(
             }
         }
 
-        // Permission banner if notifications or exact alarms need granting
+        // Android 13+ notification permission banner so timers can ring, vibrate & show Stop Ringing controls
         if (!notificationsGranted) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("notification_permission_banner"),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.errorContainer
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = activeAccent)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Allow notifications for ringing alarms & timers", style = MaterialTheme.typography.bodySmall)
+                    Icon(
+                        imageVector = Icons.Filled.NotificationsActive,
+                        contentDescription = "Notification permission required",
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Notifications Required for Timer Ringing",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = if (notificationsPermanentlyDenied) {
+                                "Permission was blocked. Open Settings to enable notifications so timers can ring and vibrate."
+                            } else {
+                                "Allow notifications so scheduled timers can ring, vibrate, and show Stop Ringing alerts."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.88f)
+                        )
                     }
-                    TextButton(onClick = onRequestNotifications) { Text("Allow") }
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            onRequestNotifications()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("allow_notifications_button")
+                    ) {
+                        Text(
+                            text = if (notificationsPermanentlyDenied) "Open Settings" else "Allow",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
