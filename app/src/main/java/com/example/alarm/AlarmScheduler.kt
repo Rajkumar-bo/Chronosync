@@ -172,16 +172,19 @@ class AlarmScheduler(private val context: Context) {
             return
         }
 
-        // Bucket countdown end timestamp to 2-second granularity so minor jitter never re-posts
+        // Bucket countdown end timestamp to 2-second granularity so minor jitter never re-posts,
+        // while statusChipText naturally updates once/min (>=60s) and once/sec (<60s).
         val endBucket = summary.countdownEndEpochMillis?.div(2000L) ?: -1L
-        val signature = "${summary.title}|${summary.body}|$endBucket|${ChronoAlarmReceiver.hasNotificationPermission(context)}"
+        val signature = "${summary.title}|${summary.body}|${summary.statusChipText}|${summary.isActivelyRunning}|$endBucket|${ChronoAlarmReceiver.hasNotificationPermission(context)}"
         if (signature == lastTimerStatusSignature) return
         lastTimerStatusSignature = signature
         ChronoAlarmReceiver.postActiveTimerStatusNotification(
             context = context,
             title = summary.title,
             body = summary.body,
-            countdownEndEpochMillis = summary.countdownEndEpochMillis
+            countdownEndEpochMillis = summary.countdownEndEpochMillis,
+            statusChipText = summary.statusChipText,
+            isActivelyRunning = summary.isActivelyRunning
         )
     }
 

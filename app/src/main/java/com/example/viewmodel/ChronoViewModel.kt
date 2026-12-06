@@ -201,6 +201,21 @@ class ChronoViewModel(
 
     val ringingAlert: StateFlow<RingingAlertState?> = TimerAlertController.ringingState
 
+    data class TimerCompletionCelebration(
+        val id: Long,
+        val label: String
+    )
+
+    private val _timerCompletionCelebration = MutableStateFlow<TimerCompletionCelebration?>(null)
+    val timerCompletionCelebration: StateFlow<TimerCompletionCelebration?> =
+        _timerCompletionCelebration.asStateFlow()
+
+    fun clearTimerCompletionCelebration(celebrationId: Long) {
+        if (_timerCompletionCelebration.value?.id == celebrationId) {
+            _timerCompletionCelebration.value = null
+        }
+    }
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
@@ -1707,11 +1722,18 @@ class ChronoViewModel(
                     justFinished.forEach { done ->
                         val alertId = ScheduledMultiTimerPlanner.alertIdFor(done)
                         scheduledOsTimerEndpoints.remove(alertId)
+                        val isScheduledRun = ScheduledMultiTimerPlanner.isScheduledTimerRun(done)
                         val suppressedByIsolation = isolatedTag != null &&
-                            ScheduledMultiTimerPlanner.isScheduledTimerRun(done) &&
+                            isScheduledRun &&
                             !(done.tagId.isNotBlank() && ScheduledMultiTimerPlanner.matchesTag(done.tagId, isolatedTag, customTags))
                         if (!suppressedByIsolation) {
                             alarmScheduler.notifyTimerCompleted(alertId, done.label)
+                            if (isScheduledRun) {
+                                _timerCompletionCelebration.value = TimerCompletionCelebration(
+                                    id = nowMillis + done.runId.hashCode(),
+                                    label = done.label
+                                )
+                            }
                             postNotice("Timer completed: ${done.label} — ticked off & ringing now!")
                         }
                     }

@@ -998,8 +998,56 @@ object ScheduledMultiTimerPlanner {
     data class TimerStatusNotificationSummary(
         val title: String,
         val body: String,
-        val countdownEndEpochMillis: Long?
+        val countdownEndEpochMillis: Long?,
+        val statusChipText: String = "",
+        val remainingSeconds: Long? = null,
+        val isActivelyRunning: Boolean = false
     )
+
+    /**
+     * Formats remaining duration as an ultra-compact token (<= 4 chars) for the status bar icon/chip.
+     * Examples: 45s -> "45s", 1200s -> "20m", 3600s -> "1h", 5400s -> "1h30".
+     */
+    fun formatStatusBarDurationChip(remainingSeconds: Long): String {
+        val safe = remainingSeconds.coerceAtLeast(1L)
+        if (safe < 60L) return "${safe}s"
+        val totalMinutes = (safe + 59L) / 60L
+        if (totalMinutes < 60L) return "${totalMinutes}m"
+        val hours = totalMinutes / 60L
+        val mins = totalMinutes % 60L
+        if (mins == 0L) return "${hours}h"
+        val compact = "${hours}h${mins}"
+        return if (compact.length <= 4) compact else "${hours}h"
+    }
+
+    /**
+     * Formats remaining duration concisely for notification titles so the time always appears first.
+     */
+    fun formatCompactRemainingTitle(remainingSeconds: Long): String {
+        val safe = remainingSeconds.coerceAtLeast(1L)
+        if (safe < 60L) return "${safe}s"
+        val totalMinutes = (safe + 59L) / 60L
+        if (totalMinutes < 60L) return "${totalMinutes}m"
+        val hours = totalMinutes / 60L
+        val mins = totalMinutes % 60L
+        return if (mins == 0L) "${hours}h" else "${hours}h ${mins}m"
+    }
+
+    /**
+     * Formats scheduled minute-of-day as a compact 12-hour clock token without AM/PM (e.g. "4:39", "12:05")
+     * so it fits crisply inside a status bar time badge or chip.
+     */
+    fun formatCompactClockChip(timeMinutes: Long): String {
+        val normalized = ((timeMinutes % 1440L) + 1440L) % 1440L
+        val hour24 = (normalized / 60L).toInt()
+        val minute = (normalized % 60L).toInt()
+        val hour12 = when {
+            hour24 == 0 -> 12
+            hour24 > 12 -> hour24 - 12
+            else -> hour24
+        }
+        return "%d:%02d".format(hour12, minute)
+    }
 
     /**
      * Finds the soonest enabled alarm from the current minute of day (wrapping past midnight).
@@ -1018,8 +1066,8 @@ object ScheduledMultiTimerPlanner {
     }
 
     /**
-     * Builds the concise status bar notification summary for active, paused, or upcoming scheduled timers.
-     * Returns null when there are no active or upcoming timers to show.
+     * Builds the concise, time-first status bar notification summary for active, paused, or upcoming
+     * scheduled timers. Returns null when there are no active or upcoming timers to show.
      */
     fun summarizeTimerStatusNotification(
         activeTimers: List<ActiveTimerRun>,
@@ -1036,16 +1084,22 @@ object ScheduledMultiTimerPlanner {
             } ?: running.first()
             val endMillis = soonest.targetEndEpochMillis
                 ?: (nowEpochMillis + soonest.remainingSeconds.coerceAtLeast(1L) * 1000L)
+            val remainingSec = ((endMillis - nowEpochMillis + 999L) / 1000L)
+                .coerceAtLeast(1L)
             val waitingCount = activeTimers.count { it.waitingForSchedule && !it.finished }
             val body = when {
                 running.size > 1 -> "${running.size} timers running in Multi-Timer"
                 waitingCount > 0 -> "Counting down • $waitingCount scheduled next"
                 else -> "Counting down in Multi-Timer"
             }
+            val timeLead = formatCompactRemainingTitle(remainingSec)
             return TimerStatusNotificationSummary(
-                title = "Timer • ${soonest.label}",
+                title = "$timeLead • ${soonest.label}",
                 body = body,
-                countdownEndEpochMillis = endMillis
+                countdownEndEpochMillis = endMillis,
+                statusChipText = formatStatusBarDurationChip(remainingSec),
+                remainingSeconds = remainingSec,
+                isActivelyRunning = true
             )
         }
 
@@ -1054,12 +1108,16 @@ object ScheduledMultiTimerPlanner {
             .sortedBy { it.scheduledTimeMinutes }
         if (waitingRuns.isNotEmpty()) {
             val next = waitingRuns.first()
-            val timeText = formatTime12h(next.scheduledTimeMinutes ?: 0L)
+            val schedMin = next.scheduledTimeMinutes ?: 0L
+            val timeText = formatTime12h(schedMin)
             val extra = if (waitingRuns.size > 1) " (+${waitingRuns.size - 1} more)" else ""
             return TimerStatusNotificationSummary(
-                title = "Next Timer • $timeText",
-                body = "${next.label}$extra • auto-starts on schedule",
-                countdownEndEpochMillis = null
+                title = "$timeText • Next: ${next.label}",
+                body = "Auto-starts on schedule$extra",
+                countdownEndEpochMillis = null,
+                statusChipText = formatCompactClockChip(schedMin),
+                remainingSeconds = null,
+                isActivelyRunning = false
             )
         }
 
@@ -1067,10 +1125,15 @@ object ScheduledMultiTimerPlanner {
         if (paused.isNotEmpty()) {
             val first = paused.first()
             val extra = if (paused.size > 1) " (+${paused.size - 1} more)" else ""
+            val rem = first.remainingSeconds.coerceAtLeast(1L)
+            val timeLead = formatCompactRemainingTitle(rem)
             return TimerStatusNotificationSummary(
-                title = "Timer Paused • ${first.label}",
-                body = "${formatDurationSeconds(first.remainingSeconds)} remaining$extra",
-                countdownEndEpochMillis = null
+                title = "$timeLead paused • ${first.label}",
+                body = "${formatDurationSeconds(rem)} remaining$extra",
+                countdownEndEpochMillis = null,
+                statusChipText = formatStatusBarDurationChip(rem),
+                remainingSeconds = rem,
+                isActivelyRunning = false
             )
         }
 
@@ -1082,9 +1145,12 @@ object ScheduledMultiTimerPlanner {
                 val timeText = formatTime12h(next.timeMinutes)
                 val extra = if (upcoming.size > 1) " (+${upcoming.size - 1} more)" else ""
                 return TimerStatusNotificationSummary(
-                    title = "Next Timer • $timeText",
-                    body = "${next.label}$extra • auto-starts on schedule",
-                    countdownEndEpochMillis = null
+                    title = "$timeText • Next: ${next.label}",
+                    body = "Auto-starts on schedule$extra",
+                    countdownEndEpochMillis = null,
+                    statusChipText = formatCompactClockChip(next.timeMinutes),
+                    remainingSeconds = null,
+                    isActivelyRunning = false
                 )
             }
         }

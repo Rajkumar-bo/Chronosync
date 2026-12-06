@@ -9,6 +9,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
@@ -19,6 +25,7 @@ import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
 import com.example.R
 
@@ -160,6 +167,7 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
         const val CHANNEL_ID = "chronosync_alerts_v2"
         const val CHANNEL_EARLY_ALERT_ID = "chronosync_early_alerts"
         const val CHANNEL_STATUS_ID = "chronosync_active_status_v1"
+        const val CHANNEL_LIVE_TIMER_ID = "chronosync_live_timer_v2"
 
         const val NOTIFICATION_ID_ACTIVE_ALARM = 91001
         const val NOTIFICATION_ID_ACTIVE_TIMER = 91002
@@ -181,6 +189,7 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
         const val EXTRA_IS_SNOOZED = "extra_is_snoozed"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
         const val EXTRA_TAG_ID = "extra_tag_id"
+        const val EXTRA_STOP_RINGING_ON_OPEN = "extra_stop_ringing_on_open"
 
         const val DEFAULT_SNOOZE_MINUTES = 5
 
@@ -284,16 +293,31 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 if (manager.getNotificationChannel(CHANNEL_STATUS_ID) == null) {
                     val statusChannel = NotificationChannel(
                         CHANNEL_STATUS_ID,
-                        "Active Alarms & Running Timers",
+                        "Active Alarms Status",
                         NotificationManager.IMPORTANCE_LOW
                     ).apply {
-                        description = "Shows active alarm and live running timer icons in the status bar"
+                        description = "Shows passive active alarm indicator in the status bar"
                         setShowBadge(false)
                         enableVibration(false)
                         setSound(null, null)
                         lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     }
                     manager.createNotificationChannel(statusChannel)
+                }
+
+                if (manager.getNotificationChannel(CHANNEL_LIVE_TIMER_ID) == null) {
+                    val liveTimerChannel = NotificationChannel(
+                        CHANNEL_LIVE_TIMER_ID,
+                        "Live Running Timer (Status Bar)",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {
+                        description = "Prioritizes the live timer countdown time first in the status bar beside the clock"
+                        setShowBadge(false)
+                        enableVibration(false)
+                        setSound(null, null)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    }
+                    manager.createNotificationChannel(liveTimerChannel)
                 }
             }
         }
@@ -406,7 +430,11 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
             ensureChannel(context)
 
             val openIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_STOP_RINGING_ON_OPEN, true)
+                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
@@ -439,6 +467,7 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(ongoing)
                 .setAutoCancel(!ongoing)
+                .setOnlyAlertOnce(true)
                 .setDeleteIntent(stopPendingIntent)
                 .setContentIntent(pendingIntent)
                 .addAction(
@@ -516,6 +545,7 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 .setOngoing(true)
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
+                .setSortKey("100_active_alarm")
                 .setShowWhen(false)
                 .setContentIntent(pendingIntent)
 
@@ -534,11 +564,46 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
             }
         }
 
+        /**
+         * Renders a crisp monochrome time token (e.g. "20m", "45s", "4:39") into a 96x96 alpha mask
+         * bitmap so the Android status bar shows the timer's time directly beside the system clock
+         * on Android versions without promoted Live Update pills.
+         */
+        private fun createTimerStatusIcon(chipText: String): IconCompat {
+            val size = 96
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+                isSubpixelText = true
+            }
+            val label = chipText.trim().take(5)
+            val bounds = Rect()
+            var textSize = 74f
+            while (textSize > 26f) {
+                paint.textSize = textSize
+                paint.getTextBounds(label, 0, label.length, bounds)
+                if (bounds.width() <= size - 4 && bounds.height() <= size - 8) {
+                    break
+                }
+                textSize -= 2f
+            }
+            paint.getTextBounds(label, 0, label.length, bounds)
+            val centerX = size / 2f
+            val baselineY = size / 2f - bounds.exactCenterY()
+            canvas.drawText(label, centerX, baselineY, paint)
+            return IconCompat.createWithBitmap(bitmap)
+        }
+
         fun postActiveTimerStatusNotification(
             context: Context,
             title: String,
             body: String,
-            countdownEndEpochMillis: Long?
+            countdownEndEpochMillis: Long?,
+            statusChipText: String = "",
+            isActivelyRunning: Boolean = false
         ) {
             ensureChannel(context)
             if (!hasNotificationPermission(context)) return
@@ -553,18 +618,36 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val builder = NotificationCompat.Builder(context, CHANNEL_STATUS_ID)
-                .setSmallIcon(R.drawable.ic_notif_timer)
+            val usePromotedNativeChip = Build.VERSION.SDK_INT >= 36 &&
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                    ?.canPostPromotedNotifications() == true
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_LIVE_TIMER_ID)
                 .setColor(COLOR_TIMER_ACCENT)
                 .setContentTitle(title)
                 .setContentText(body)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(
+                    if (isActivelyRunning) {
+                        NotificationCompat.CATEGORY_STOPWATCH
+                    } else {
+                        NotificationCompat.CATEGORY_PROGRESS
+                    }
+                )
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(true)
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
+                .setSortKey("000_active_timer")
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .setRequestPromotedOngoing(true)
                 .setContentIntent(pendingIntent)
+
+            if (!usePromotedNativeChip && statusChipText.isNotBlank()) {
+                builder.setSmallIcon(createTimerStatusIcon(statusChipText))
+            } else {
+                builder.setSmallIcon(R.drawable.ic_notif_timer)
+            }
 
             if (countdownEndEpochMillis != null && countdownEndEpochMillis > System.currentTimeMillis()) {
                 builder
@@ -576,6 +659,9 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 }
             } else {
                 builder.setShowWhen(false)
+                if (statusChipText.isNotBlank()) {
+                    builder.setShortCriticalText(statusChipText.take(6))
+                }
             }
 
             try {

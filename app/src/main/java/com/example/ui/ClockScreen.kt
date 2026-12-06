@@ -55,7 +55,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -1296,118 +1295,96 @@ private fun TimersTabContent(
                         )
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = run.label,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (run.scheduledTimeMinutes != null || run.tagId.isNotBlank()) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (run.tagId.isNotBlank()) {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant
-                                            ) {
-                                                Text(
-                                                    text = BuiltInTags.displayName(run.tagId, customTags),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                                )
-                                            }
+                            Text(
+                                text = run.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (run.scheduledTimeMinutes != null || run.tagId.isNotBlank()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (run.tagId.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                        ) {
+                                            Text(
+                                                text = BuiltInTags.displayName(run.tagId, customTags),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
                                         }
-                                        if (run.scheduledTimeMinutes != null) {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = accentColor.copy(alpha = 0.14f)
-                                            ) {
-                                                val timeTag = buildString {
-                                                    append(formatTime12h(run.scheduledTimeMinutes))
-                                                    if (run.waitingForSchedule) append(" • Auto-Start")
-                                                    else if (run.autoStarted) append(" • Auto")
-                                                    else append(" • Schedule")
-                                                }
-                                                Text(
-                                                    text = timeTag,
-                                                    fontFamily = JetBrainsMonoFontFamily,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = accentColor,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                )
+                                    }
+                                    if (run.scheduledTimeMinutes != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = accentColor.copy(alpha = 0.14f)
+                                        ) {
+                                            val timeTag = buildString {
+                                                append(formatTime12h(run.scheduledTimeMinutes))
+                                                if (run.waitingForSchedule) append(" • Auto-Start")
+                                                else if (run.autoStarted) append(" • Auto")
+                                                else append(" • Schedule")
                                             }
+                                            Text(
+                                                text = timeTag,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = accentColor,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
                                         }
                                     }
                                 }
-                                val statusLine = when {
-                                    isThisRunRinging -> "RINGING & VIBRATING — TIME IS UP!"
-                                    run.finished -> "COMPLETED!"
-                                    run.waitingForSchedule && run.scheduledTimeMinutes != null ->
-                                        ScheduledMultiTimerPlanner.scheduleStatusLabel(
-                                            timeMinutes = run.scheduledTimeMinutes,
-                                            durationSeconds = run.totalSeconds,
-                                            nowSecondsOfDay = nowSecondsOfDay
-                                        )
-                                    run.waitingForSchedule -> "Waiting for scheduled start time"
-                                    run.running -> "Running"
-                                    else -> "Paused"
-                                }
-                                Text(
-                                    text = statusLine,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = when {
-                                        isThisRunRinging -> MaterialTheme.colorScheme.error
-                                        run.finished -> Color(0xFF10B981)
-                                        else -> accentColor
-                                    }
-                                )
+                            }
+                            val statusLine = when {
+                                isThisRunRinging -> "RINGING & VIBRATING — TIME IS UP!"
+                                run.finished -> "COMPLETED!"
+                                run.waitingForSchedule && run.scheduledTimeMinutes != null ->
+                                    ScheduledMultiTimerPlanner.scheduleStatusLabel(
+                                        timeMinutes = run.scheduledTimeMinutes,
+                                        durationSeconds = run.totalSeconds,
+                                        nowSecondsOfDay = nowSecondsOfDay
+                                    )
+                                run.waitingForSchedule -> "Waiting for scheduled start time"
+                                run.running -> "Running • ${formatDurationCompact(run.totalSeconds)} total"
+                                else -> "Paused • ${formatDurationCompact(run.totalSeconds)} total"
                             }
                             Text(
-                                text = formatDurationSeconds(run.remainingSeconds),
-                                fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.displayMedium,
+                                text = statusLine,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = when {
                                     isThisRunRinging -> MaterialTheme.colorScheme.error
                                     run.finished -> Color(0xFF10B981)
                                     else -> accentColor
-                                },
-                                maxLines = 1,
-                                softWrap = false
+                                }
                             )
                         }
 
-                        Spacer(Modifier.height(10.dp))
-                        LinearProgressIndicator(
-                            progress = { run.progress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = when {
-                                isThisRunRinging -> MaterialTheme.colorScheme.error
-                                run.finished -> Color(0xFF10B981)
-                                else -> accentColor
-                            }
-                        )
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ActiveTimerCircularDisplay(
+                                run = run,
+                                accentColor = accentColor,
+                                isRinging = isThisRunRinging
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

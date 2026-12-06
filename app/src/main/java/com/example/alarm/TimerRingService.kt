@@ -7,24 +7,28 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 /**
  * Short-lived Foreground Service (foregroundServiceType="mediaPlayback") that keeps the CPU awake
  * and places the process in foreground state while a timer start/finish or alarm alert is ringing
- * and vibrating. This prevents Android 13–16 and OEM skins (MIUI/HyperOS/OneUI) from suppressing
- * vibration or killing MediaPlayer playback when the screen is off or the app is in the background.
+ * and vibrating. Uses a monotonic session token so a delayed onStartCommand can never restart
+ * ringing or vibration after the user has already tapped Stop or clicked the notification.
  */
 class TimerRingService : Service() {
+
+    private var activeSessionToken: Long = -1L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                activeSessionToken = -1L
                 TimerAlertController.stopRinging(context = this, cancelNotification = true, stopService = false)
                 stopForegroundCompat()
-                stopSelf()
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
 
@@ -38,10 +42,7 @@ class TimerRingService : Service() {
                     EXTRA_NOTIFICATION_ID,
                     ChronoAlarmReceiver.timerNotificationId(alertId)
                 )
-                val autoSilenceMs = intent.getLongExtra(
-                    EXTRA_AUTO_SILENCE_MS,
-                    TimerAlertController.DEFAULT_AUTO_SILENCE_MS
-                )
+                val sessionToken = intent.getLongExtra(EXTRA_SESSION_TOKEN, -1L)
 
                 val notification = ChronoAlarmReceiver.buildAlertNotification(
                     context = this,
@@ -51,6 +52,8 @@ class TimerRingService : Service() {
                     isTimer = isTimer,
                     ongoing = true
                 )
+                // Always satisfy Android's startForeground() contract before checking whether
+                // this session was already stopped, avoiding ForegroundServiceDidNotStartInTimeException.
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         startForeground(
@@ -72,26 +75,43 @@ class TimerRingService : Service() {
                     )
                 }
 
-                TimerAlertController.ensureRingingFromForeground(
+                val stillActive = TimerAlertController.ensureRingingFromForeground(
                     context = this,
                     alertId = alertId,
-                    label = label,
-                    isTimer = isTimer,
-                    notificationId = notificationId,
-                    autoSilenceMs = autoSilenceMs
+                    sessionToken = sessionToken
                 )
+                if (!stillActive) {
+                    stopForegroundCompat()
+                    try {
+                        NotificationManagerCompat.from(this).cancel(notificationId)
+                    } catch (_: Exception) {
+                        // Ignore
+                    }
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+
+                activeSessionToken = sessionToken
                 return START_NOT_STICKY
             }
 
             else -> {
-                stopSelf()
+                stopForegroundCompat()
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
         }
     }
 
     override fun onDestroy() {
-        TimerAlertController.stopRinging(context = this, cancelNotification = false, stopService = false)
+        stopForegroundCompat()
+        TimerAlertController.stopIfSessionMatches(
+            context = this,
+            sessionToken = activeSessionToken,
+            cancelNotification = false,
+            stopService = false
+        )
+        activeSessionToken = -1L
         super.onDestroy()
     }
 
@@ -121,6 +141,7 @@ class TimerRingService : Service() {
         const val EXTRA_IS_TIMER = "extra_service_is_timer"
         const val EXTRA_NOTIFICATION_ID = "extra_service_notif_id"
         const val EXTRA_AUTO_SILENCE_MS = "extra_service_auto_silence_ms"
+        const val EXTRA_SESSION_TOKEN = "extra_service_session_token"
 
         fun startAlert(
             context: Context,
@@ -134,7 +155,7 @@ class TimerRingService : Service() {
         ) {
             val appContext = context.applicationContext
             // Immediately acquire wake lock & begin audio/vibration so there is zero latency even before service onStartCommand runs
-            TimerAlertController.startRinging(
+            val sessionToken = TimerAlertController.startRinging(
                 context = appContext,
                 alertId = alertId,
                 label = label,
@@ -142,6 +163,10 @@ class TimerRingService : Service() {
                 notificationId = notificationId,
                 autoSilenceMs = autoSilenceMs
             )
+            if (sessionToken < 0L) {
+                // Deduplicated alert — already ringing
+                return
+            }
 
             val serviceIntent = Intent(appContext, TimerRingService::class.java).apply {
                 action = ACTION_START_RINGING
@@ -152,6 +177,7 @@ class TimerRingService : Service() {
                 putExtra(EXTRA_IS_TIMER, isTimer)
                 putExtra(EXTRA_NOTIFICATION_ID, notificationId)
                 putExtra(EXTRA_AUTO_SILENCE_MS, autoSilenceMs)
+                putExtra(EXTRA_SESSION_TOKEN, sessionToken)
             }
             try {
                 ContextCompat.startForegroundService(appContext, serviceIntent)

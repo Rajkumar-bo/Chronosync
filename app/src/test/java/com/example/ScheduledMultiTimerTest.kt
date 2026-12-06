@@ -400,7 +400,7 @@ class ScheduledMultiTimerTest {
         val nextAt710 = ScheduledMultiTimerPlanner.findNextUpcomingAlarm(alarms, 7L * 60L + 10L)
         assertEquals("a1", nextAt710?.id)
 
-        // Running timer produces live chronometer countdown summary
+        // Running timer produces time-first title & compact status bar chip + live chronometer countdown
         val runningRun = ActiveTimerRun(
             runId = "r1",
             timerId = "t1",
@@ -419,10 +419,27 @@ class ScheduledMultiTimerTest {
             nowEpochMillis = baseEpochMillis
         )
         assertNotNull(runningSummary)
-        assertEquals("Timer • 30m Study", runningSummary?.title)
+        assertEquals("20m • 30m Study", runningSummary?.title)
+        assertEquals("20m", runningSummary?.statusChipText)
+        assertEquals(true, runningSummary?.isActivelyRunning)
         assertEquals(baseEpochMillis + 1_200_000L, runningSummary?.countdownEndEpochMillis)
 
-        // No running timer, but upcoming 7:00 & 7:30 schedule -> shows Next Timer • 07:00 AM
+        // Sub-minute running timer shows exact seconds chip first
+        val subMinuteRun = runningRun.copy(
+            remainingSeconds = 42L,
+            targetEndEpochMillis = baseEpochMillis + 42_000L
+        )
+        val subMinuteSummary = ScheduledMultiTimerPlanner.summarizeTimerStatusNotification(
+            activeTimers = listOf(subMinuteRun),
+            timeline = emptyList(),
+            autoStartEnabled = true,
+            nowSecondsOfDay = 7L * 3600L,
+            nowEpochMillis = baseEpochMillis
+        )
+        assertEquals("42s • 30m Study", subMinuteSummary?.title)
+        assertEquals("42s", subMinuteSummary?.statusChipText)
+
+        // No running timer, but upcoming 7:00 & 7:30 schedule -> shows time first (07:00 AM • Next: ...)
         val timeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
             timers = emptyList(),
             schedules = listOf(schedule730(), schedule700()),
@@ -438,7 +455,9 @@ class ScheduledMultiTimerTest {
             nowEpochMillis = baseEpochMillis
         )
         assertNotNull(upcomingSummary)
-        assertEquals("Next Timer • 07:00 AM", upcomingSummary?.title)
+        assertEquals("07:00 AM • Next: Morning Revision", upcomingSummary?.title)
+        assertEquals("7:00", upcomingSummary?.statusChipText)
+        assertEquals(false, upcomingSummary?.isActivelyRunning)
         assertNull(upcomingSummary?.countdownEndEpochMillis)
 
         // Nothing active and nothing upcoming -> null (cancels notification)

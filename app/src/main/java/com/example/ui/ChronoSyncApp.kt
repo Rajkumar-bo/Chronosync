@@ -303,6 +303,7 @@ private fun AuthenticatedChronoWorkspace(
     val selectedTimerTagId by viewModel.selectedTimerTagId.collectAsStateWithLifecycle()
     val clockSecondsOfDay by viewModel.clockSecondsOfDay.collectAsStateWithLifecycle()
     val ringingAlert by viewModel.ringingAlert.collectAsStateWithLifecycle()
+    val timerCompletionCelebration by viewModel.timerCompletionCelebration.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val lastSyncStatus by viewModel.lastSyncStatus.collectAsStateWithLifecycle()
 
@@ -1146,6 +1147,17 @@ private fun AuthenticatedChronoWorkspace(
                                 },
                                 aiProviderSummary = aiProviderConfig.activeDisplaySummary(),
                                 onOpenAiProviderSetup = { showAiProviderSheet = true }
+                            )
+                        }
+
+                        timerCompletionCelebration?.let { celebration ->
+                            SubtleConfettiOverlay(
+                                celebrationId = celebration.id,
+                                accentColor = currentAccent,
+                                onAnimationFinished = {
+                                    viewModel.clearTimerCompletionCelebration(celebration.id)
+                                },
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
 

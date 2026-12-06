@@ -44,8 +44,9 @@ data class RingingAlertState(
  * - Uses USAGE_ALARM when Alarm volume > 0, and falls back to Ring/Media streams if the user
  *   has muted the Alarm volume to 0 so the ringtone is still audible.
  * - Resolves multiple actual system ringtone URIs and falls back cleanly to Ringtone / ToneGenerator.
- * - Uses max-amplitude VibrationEffect with USAGE_ALARM VibrationAttributes and re-asserts
- *   vibration from foreground service context (TimerRingService) so background vibration is never dropped.
+ * - Uses finite non-repeating (repeat = -1) max-amplitude vibration pulses driven by a cancellable
+ *   session-guarded coroutine loop, and always cancels via both cached handles and fresh
+ *   VibratorManager/Vibrator lookups so vibration can NEVER stay stuck after stopping.
  */
 object TimerAlertController {
 
@@ -54,8 +55,11 @@ object TimerAlertController {
     const val TIMER_START_AUTO_SILENCE_MS = 18_000L
     private const val DEDUP_WINDOW_MS = 4_000L
 
-    private val ALARM_VIBRATION_TIMINGS = longArrayOf(0L, 650L, 300L, 650L, 300L, 900L, 650L)
-    private val ALARM_VIBRATION_AMPLITUDES = intArrayOf(0, 255, 0, 255, 0, 255, 0)
+    // Single finite pulse (550ms on, 250ms off, 550ms on = 1350ms total) with repeat = -1.
+    // Never uses hardware repeat = 0 so vibration cannot leak into an uncancelled infinite loop.
+    private val VIBRATION_PULSE_TIMINGS = longArrayOf(0L, 550L, 250L, 550L)
+    private val VIBRATION_PULSE_AMPLITUDES = intArrayOf(0, 255, 0, 255)
+    private const val VIBRATION_PULSE_INTERVAL_MS = 1_850L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lock = Any()
@@ -63,11 +67,17 @@ object TimerAlertController {
     private val _ringingState = MutableStateFlow<RingingAlertState?>(null)
     val ringingState: StateFlow<RingingAlertState?> = _ringingState.asStateFlow()
 
+    private var currentSessionToken: Long = 0L
+    private var appContextRef: Context? = null
+    private var lastNotificationId: Int? = null
+
     private var mediaPlayer: MediaPlayer? = null
     private var fallbackRingtone: Ringtone? = null
     private var toneLoopJob: Job? = null
+    private var vibrationLoopJob: Job? = null
     private var autoStopJob: Job? = null
     private var activeVibrator: Vibrator? = null
+    private var activeVibratorManager: VibratorManager? = null
     private var activeAudioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -75,6 +85,10 @@ object TimerAlertController {
     private var lastAlertId: String? = null
     private var lastAlertStartedAtMillis: Long = 0L
 
+    /**
+     * Starts ringing + vibrating for an alert and returns the unique session token,
+     * or -1L if this alert was suppressed as a duplicate within [DEDUP_WINDOW_MS].
+     */
     fun startRinging(
         context: Context,
         alertId: String,
@@ -82,19 +96,22 @@ object TimerAlertController {
         isTimer: Boolean,
         notificationId: Int,
         autoSilenceMs: Long = DEFAULT_AUTO_SILENCE_MS
-    ) {
+    ): Long {
         val appContext = context.applicationContext
         val now = System.currentTimeMillis()
         val effectiveSilenceMs = autoSilenceMs.coerceIn(5_000L, 120_000L)
 
         synchronized(lock) {
+            appContextRef = appContext
             // Deduplicate if both AlarmManager broadcast and in-app ticker fire for the same event
             if (lastAlertId == alertId && (now - lastAlertStartedAtMillis) < DEDUP_WINDOW_MS) {
-                return
+                return -1L
             }
+            val token = ++currentSessionToken
             stopHardwareLocked(cancelNotification = false, context = appContext)
             lastAlertId = alertId
             lastAlertStartedAtMillis = now
+            lastNotificationId = notificationId
 
             _ringingState.value = RingingAlertState(
                 alertId = alertId,
@@ -107,59 +124,57 @@ object TimerAlertController {
             acquireWakeLockLocked(appContext, effectiveSilenceMs + 5_000L)
             val (audioAttributes, streamType) = resolveEffectiveAudioConfig(appContext)
             requestAlarmAudioFocusLocked(appContext, audioAttributes, streamType)
-            startAlarmAudioLocked(appContext, audioAttributes, streamType)
-            startAlarmVibrationLocked(appContext, audioAttributes)
+            startAlarmAudioLocked(appContext, audioAttributes, streamType, token)
+            startAlarmVibrationLoopLocked(appContext, audioAttributes, token)
 
             autoStopJob = scope.launch {
                 delay(effectiveSilenceMs)
-                stopRinging(appContext, cancelNotification = false, stopService = true)
+                stopIfSessionMatches(appContext, token, cancelNotification = false, stopService = true)
             }
+            return token
         }
     }
 
     /**
      * Called by [TimerRingService] immediately after calling startForeground().
-     * On Android 13+ and MIUI/HyperOS, vibration started from a background BroadcastReceiver
-     * before foreground promotion can be silently suppressed; re-asserting vibration (and verifying
-     * audio is actively playing) from the foreground service guarantees both ring and vibrate work.
+     * Returns true if [sessionToken] is still the active ringing session, or false if the user
+     * has already stopped/dismissed it (in which case the caller MUST stop itself immediately
+     * without reviving audio or vibration).
      */
     fun ensureRingingFromForeground(
         context: Context,
         alertId: String,
-        label: String,
-        isTimer: Boolean,
-        notificationId: Int,
-        autoSilenceMs: Long = DEFAULT_AUTO_SILENCE_MS
-    ) {
+        sessionToken: Long
+    ): Boolean {
         val appContext = context.applicationContext
         synchronized(lock) {
+            appContextRef = appContext
             val current = _ringingState.value
-            if (current != null && current.alertId == alertId) {
-                val (audioAttributes, streamType) = resolveEffectiveAudioConfig(context)
-                val audioActive = try {
-                    mediaPlayer?.isPlaying == true ||
-                        fallbackRingtone?.isPlaying == true ||
-                        toneLoopJob?.isActive == true
-                } catch (_: Exception) {
-                    false
-                }
-                if (!audioActive) {
-                    requestAlarmAudioFocusLocked(context, audioAttributes, streamType)
-                    startAlarmAudioLocked(context, audioAttributes, streamType)
-                }
-                // Always re-assert vibration from the live foreground Service context
-                startAlarmVibrationLocked(context, audioAttributes)
-                return
+            if (sessionToken <= 0L ||
+                sessionToken != currentSessionToken ||
+                current == null ||
+                current.alertId != alertId
+            ) {
+                return false
             }
+
+            val (audioAttributes, streamType) = resolveEffectiveAudioConfig(context)
+            val audioActive = try {
+                mediaPlayer?.isPlaying == true ||
+                    fallbackRingtone?.isPlaying == true ||
+                    toneLoopJob?.isActive == true
+            } catch (_: Exception) {
+                false
+            }
+            if (!audioActive) {
+                requestAlarmAudioFocusLocked(context, audioAttributes, streamType)
+                startAlarmAudioLocked(context, audioAttributes, streamType, sessionToken)
+            }
+            // Re-assert vibration from the live foreground Service context after cleanly cancelling
+            // any previous vibration loop/handle so two vibrators can never run concurrently.
+            startAlarmVibrationLoopLocked(context, audioAttributes, sessionToken)
+            return true
         }
-        startRinging(
-            context = appContext,
-            alertId = alertId,
-            label = label,
-            isTimer = isTimer,
-            notificationId = notificationId,
-            autoSilenceMs = autoSilenceMs
-        )
     }
 
     fun stopRinging(
@@ -167,13 +182,38 @@ object TimerAlertController {
         cancelNotification: Boolean = true,
         stopService: Boolean = true
     ) {
-        val appContext = context?.applicationContext
+        val resolvedContext = context?.applicationContext ?: synchronized(lock) { appContextRef }
         synchronized(lock) {
-            stopHardwareLocked(cancelNotification = cancelNotification, context = appContext)
+            if (resolvedContext != null) {
+                appContextRef = resolvedContext
+            }
+            // Advance session token FIRST so any queued foreground promotion or coroutine pulse aborts
+            currentSessionToken++
+            stopHardwareLocked(cancelNotification = cancelNotification, context = resolvedContext)
             _ringingState.value = null
+            if (cancelNotification) {
+                lastNotificationId = null
+            }
         }
-        if (stopService && appContext != null) {
-            TimerRingService.stop(appContext)
+        if (stopService && resolvedContext != null) {
+            TimerRingService.stop(resolvedContext)
+        }
+    }
+
+    fun stopIfSessionMatches(
+        context: Context? = null,
+        sessionToken: Long,
+        cancelNotification: Boolean = true,
+        stopService: Boolean = true
+    ) {
+        if (sessionToken <= 0L) return
+        val shouldStop = synchronized(lock) { sessionToken == currentSessionToken }
+        if (shouldStop) {
+            stopRinging(
+                context = context,
+                cancelNotification = cancelNotification,
+                stopService = stopService
+            )
         }
     }
 
@@ -183,12 +223,19 @@ object TimerAlertController {
         }
     }
 
+    private fun isSessionActive(token: Long): Boolean = synchronized(lock) {
+        token == currentSessionToken && _ringingState.value != null
+    }
+
     private fun stopHardwareLocked(cancelNotification: Boolean, context: Context?) {
         autoStopJob?.cancel()
         autoStopJob = null
 
         toneLoopJob?.cancel()
         toneLoopJob = null
+
+        vibrationLoopJob?.cancel()
+        vibrationLoopJob = null
 
         try {
             mediaPlayer?.apply {
@@ -210,25 +257,60 @@ object TimerAlertController {
             fallbackRingtone = null
         }
 
-        try {
-            activeVibrator?.cancel()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error cancelling vibration", e)
-        } finally {
-            activeVibrator = null
-        }
-
+        cancelAllVibratorsLocked(context)
         abandonAudioFocusLocked()
         releaseWakeLockLocked()
 
         if (cancelNotification && context != null) {
-            _ringingState.value?.notificationId?.let { id ->
+            val idsToCancel = buildSet {
+                _ringingState.value?.notificationId?.let { add(it) }
+                lastNotificationId?.let { add(it) }
+            }
+            for (id in idsToCancel) {
                 try {
                     NotificationManagerCompat.from(context).cancel(id)
                 } catch (_: Exception) {
                     // Ignore
                 }
             }
+        }
+    }
+
+    private fun cancelAllVibratorsLocked(context: Context?) {
+        try {
+            activeVibrator?.cancel()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error cancelling active vibrator", e)
+        } finally {
+            activeVibrator = null
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                activeVibratorManager?.cancel()
+                activeVibratorManager?.defaultVibrator?.cancel()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error cancelling active VibratorManager", e)
+            } finally {
+                activeVibratorManager = null
+            }
+        }
+
+        // Always perform a fresh system service lookup too so vibration is halted even if
+        // activeVibrator was already cleared or started from a different Context wrapper.
+        val lookupContext = context ?: appContextRef ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = lookupContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                manager?.cancel()
+                manager?.defaultVibrator?.cancel()
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = lookupContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                vibrator?.cancel()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error cancelling system vibrator", e)
         }
     }
 
@@ -341,7 +423,8 @@ object TimerAlertController {
     private fun startAlarmAudioLocked(
         context: Context,
         attributes: AudioAttributes,
-        streamType: Int
+        streamType: Int,
+        sessionToken: Long
     ) {
         val uris = resolveCandidateAlarmUris(context)
 
@@ -359,9 +442,9 @@ object TimerAlertController {
                         } catch (_: Exception) {
                         }
                         synchronized(lock) {
-                            if (mediaPlayer === mp) {
+                            if (mediaPlayer === mp && currentSessionToken == sessionToken) {
                                 mediaPlayer = null
-                                startToneGeneratorLocked(streamType)
+                                startToneGeneratorLocked(streamType, sessionToken)
                             }
                         }
                         true
@@ -395,16 +478,16 @@ object TimerAlertController {
         }
 
         // 3. Last-resort fallback: Synthesized Alarm Beeps on the effective stream
-        startToneGeneratorLocked(streamType)
+        startToneGeneratorLocked(streamType, sessionToken)
     }
 
-    private fun startToneGeneratorLocked(streamType: Int) {
+    private fun startToneGeneratorLocked(streamType: Int, sessionToken: Long) {
         toneLoopJob?.cancel()
         toneLoopJob = scope.launch(Dispatchers.Default) {
             var toneGenerator: ToneGenerator? = null
             try {
                 toneGenerator = ToneGenerator(streamType, 100)
-                while (isActive) {
+                while (isActive && isSessionActive(sessionToken)) {
                     toneGenerator.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600)
                     delay(900L)
                 }
@@ -421,25 +504,73 @@ object TimerAlertController {
         }
     }
 
-    private fun startAlarmVibrationLocked(context: Context, alarmAttributes: AudioAttributes) {
+    private fun startAlarmVibrationLoopLocked(
+        context: Context,
+        alarmAttributes: AudioAttributes,
+        sessionToken: Long
+    ) {
+        vibrationLoopJob?.cancel()
+        vibrationLoopJob = null
+        cancelAllVibratorsLocked(context)
+
+        val vibratorManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+        } else {
+            null
+        }
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            vibratorManager?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        } ?: return
+
+        if (!vibrator.hasVibrator()) return
+        activeVibratorManager = vibratorManager
+        activeVibrator = vibrator
+
+        vibrationLoopJob = scope.launch(Dispatchers.Default) {
+            try {
+                while (isActive) {
+                    val fired = synchronized(lock) {
+                        if (sessionToken == currentSessionToken && _ringingState.value != null) {
+                            triggerFiniteVibrationPulse(vibrator, alarmAttributes)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (!fired) break
+                    delay(VIBRATION_PULSE_INTERVAL_MS)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Alarm vibration loop error", e)
+            } finally {
+                if (!isSessionActive(sessionToken)) {
+                    try {
+                        vibrator.cancel()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            vibratorManager?.cancel()
+                        }
+                    } catch (_: Exception) {
+                        // Ignore
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerFiniteVibrationPulse(vibrator: Vibrator, alarmAttributes: AudioAttributes) {
         try {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                manager?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            } ?: return
-
-            if (!vibrator.hasVibrator()) return
-            activeVibrator = vibrator
-            vibrator.cancel()
-
             val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (vibrator.hasAmplitudeControl()) {
-                    VibrationEffect.createWaveform(ALARM_VIBRATION_TIMINGS, ALARM_VIBRATION_AMPLITUDES, 0)
+                    VibrationEffect.createWaveform(
+                        VIBRATION_PULSE_TIMINGS,
+                        VIBRATION_PULSE_AMPLITUDES,
+                        -1
+                    )
                 } else {
-                    VibrationEffect.createWaveform(ALARM_VIBRATION_TIMINGS, 0)
+                    VibrationEffect.createWaveform(VIBRATION_PULSE_TIMINGS, -1)
                 }
             } else {
                 null
@@ -464,11 +595,11 @@ object TimerAlertController {
 
                 else -> {
                     @Suppress("DEPRECATION")
-                    vibrator.vibrate(ALARM_VIBRATION_TIMINGS, 0, alarmAttributes)
+                    vibrator.vibrate(VIBRATION_PULSE_TIMINGS, -1, alarmAttributes)
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Alarm vibration failed", e)
+            Log.w(TAG, "Single alarm vibration pulse failed", e)
         }
     }
 }
