@@ -864,6 +864,7 @@ private fun AuthenticatedChronoWorkspace(
                                 onStopRinging = viewModel::stopRingingAlert,
                                 onTestTimerRing = viewModel::testTimerRing,
                                 onSetAutoStartForTag = viewModel::setAutoStartForTag,
+                                onSelectExclusiveActiveTag = viewModel::selectExclusiveActiveTag,
                                 onToggleIsolateOtherTags = viewModel::setIsolateOtherTags,
                                 onTurnOffOtherTagsScheduledTimers = { viewModel.turnOffOtherTagsScheduledTimers() },
                                 onToggleEarlyAlert = { enabled ->

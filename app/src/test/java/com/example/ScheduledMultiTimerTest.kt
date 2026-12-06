@@ -1012,4 +1012,93 @@ class ScheduledMultiTimerTest {
         assertEquals(dsputTag.id, osAlarms.first { it.alertId == "sched_dsput_upcoming" }.tagId)
         assertEquals("", osAlarms.first { it.alertId == "run_manual" }.tagId)
     }
+
+    @Test
+    fun singleTagDisplayStatusAndAlarmCountdownOnlyShowForActiveTag() {
+        val dsputTag = CustomTag(id = "tag_dsput", name = "DSPUT")
+        val schoolTag = CustomTag(id = "tag_school", name = "School")
+        val customTags = listOf(dsputTag, schoolTag)
+        val now95530 = 9L * 3600L + 55L * 60L + 30L // 09:55:30 AM
+
+        // 1. When DSPUT is the single active tag, DSPUT shows exact live countdown while College & School show "Stopped"
+        assertEquals(
+            "Starts in 4m 30s",
+            ScheduledMultiTimerPlanner.scheduleDisplayStatus(
+                entryTagId = dsputTag.id,
+                timeMinutes = 10L * 60L,
+                durationSeconds = 1800L,
+                nowSecondsOfDay = now95530,
+                isRunningNow = false,
+                isWaitingCardArmed = false,
+                activeAutoStartTagId = dsputTag.id,
+                customTags = customTags
+            )
+        )
+        assertEquals(
+            "Stopped",
+            ScheduledMultiTimerPlanner.scheduleDisplayStatus(
+                entryTagId = BuiltInTags.COLLEGE,
+                timeMinutes = 10L * 60L,
+                durationSeconds = 1800L,
+                nowSecondsOfDay = now95530,
+                isRunningNow = false,
+                isWaitingCardArmed = false,
+                activeAutoStartTagId = dsputTag.id,
+                customTags = customTags
+            )
+        )
+        assertEquals(
+            "Stopped",
+            ScheduledMultiTimerPlanner.scheduleDisplayStatus(
+                entryTagId = schoolTag.id,
+                timeMinutes = 10L * 60L,
+                durationSeconds = 1800L,
+                nowSecondsOfDay = now95530,
+                isRunningNow = false,
+                isWaitingCardArmed = false,
+                activeAutoStartTagId = dsputTag.id,
+                customTags = customTags
+            )
+        )
+
+        // 2. When ALL tags are off (activeAutoStartTagId = null), every tag shows "Stopped"
+        assertEquals(
+            "Stopped",
+            ScheduledMultiTimerPlanner.scheduleDisplayStatus(
+                entryTagId = dsputTag.id,
+                timeMinutes = 10L * 60L,
+                durationSeconds = 1800L,
+                nowSecondsOfDay = now95530,
+                isRunningNow = false,
+                isWaitingCardArmed = false,
+                activeAutoStartTagId = null,
+                customTags = customTags
+            )
+        )
+
+        // 3. Exact hour / minute / second alarm countdown formatting
+        assertEquals(
+            "Upcoming in 1h 4m 30s",
+            ScheduledMultiTimerPlanner.alarmCountdownLabel(11L * 60L, now95530)
+        )
+        assertEquals(
+            "Upcoming in 4m 30s",
+            ScheduledMultiTimerPlanner.alarmCountdownLabel(10L * 60L, now95530)
+        )
+        assertEquals(
+            "Upcoming in 30s",
+            ScheduledMultiTimerPlanner.alarmCountdownLabel(9L * 60L + 56L, now95530)
+        )
+
+        // 4. Single-tag alarm filter keeps ONLY DSPUT + manual alarms and blocks College & School alarms
+        val dsputAlarm = AlarmItem(id = "a_dsput", label = "DSPUT", timeMinutes = 600L, tagId = "DSPUT", enabled = true)
+        val collegeAlarm = AlarmItem(id = "a_college", label = "College", timeMinutes = 600L, tagId = BuiltInTags.COLLEGE, enabled = true)
+        val schoolAlarm = AlarmItem(id = "a_school", label = "School", timeMinutes = 600L, tagId = schoolTag.id, enabled = true)
+        val manualAlarm = AlarmItem(id = "a_manual", label = "Wake", timeMinutes = 600L, tagId = "", enabled = true)
+
+        assertTrue(ScheduledMultiTimerPlanner.isAlarmAllowedInSingleTagMode(dsputAlarm, dsputTag.id, customTags))
+        assertTrue(ScheduledMultiTimerPlanner.isAlarmAllowedInSingleTagMode(manualAlarm, dsputTag.id, customTags))
+        assertFalse(ScheduledMultiTimerPlanner.isAlarmAllowedInSingleTagMode(collegeAlarm, dsputTag.id, customTags))
+        assertFalse(ScheduledMultiTimerPlanner.isAlarmAllowedInSingleTagMode(schoolAlarm, dsputTag.id, customTags))
+    }
 }

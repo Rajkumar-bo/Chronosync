@@ -93,6 +93,9 @@ class AlarmScheduler(private val context: Context) {
         updateActiveAlarmStatusNotification(activeAlarmsForStatus)
     }
 
+    fun getActiveAutoTagPreference(): String? =
+        trackingPrefs.getString(KEY_ACTIVE_AUTO_TAG, "")?.takeIf { it.isNotBlank() }
+
     fun getIsolateOtherTagsPreference(): Boolean =
         trackingPrefs.getBoolean(KEY_ISOLATE_OTHER_TAGS, true)
 

@@ -757,7 +757,7 @@ object ScheduledMultiTimerPlanner {
                 val mins = (diff % 3600L) / 60L
                 val secs = diff % 60L
                 when {
-                    hours > 0L -> "Starts in ${hours}h ${mins}m"
+                    hours > 0L -> "Starts in ${hours}h ${mins}m ${secs}s"
                     mins > 0L -> "Starts in ${mins}m ${secs}s"
                     else -> "Starts in ${secs}s"
                 }
@@ -766,6 +766,72 @@ object ScheduledMultiTimerPlanner {
             nowSecondsOfDay in startSec until endSec -> "Active slot now"
             else -> "Next ${formatTime12h(timeMinutes)} tomorrow"
         }
+    }
+
+    /**
+     * Returns live countdown status ONLY when the schedule's tag is the active auto-start tag
+     * (or explicitly running / armed). Every inactive or other-tag schedule returns "Stopped"
+     * so non-selected tags NEVER appear to be starting or counting down.
+     */
+    fun scheduleDisplayStatus(
+        entryTagId: String,
+        timeMinutes: Long,
+        durationSeconds: Long,
+        nowSecondsOfDay: Long,
+        isRunningNow: Boolean,
+        isWaitingCardArmed: Boolean,
+        activeAutoStartTagId: String?,
+        customTags: List<CustomTag> = emptyList()
+    ): String {
+        if (isRunningNow) return "Running now"
+        val isTagAllowedToRun = isWaitingCardArmed || (
+            !activeAutoStartTagId.isNullOrBlank() &&
+                entryTagId.isNotBlank() &&
+                matchesTag(entryTagId, activeAutoStartTagId, customTags)
+            )
+        if (!isTagAllowedToRun) {
+            return "Stopped"
+        }
+        return scheduleStatusLabel(
+            timeMinutes = timeMinutes,
+            durationSeconds = durationSeconds,
+            nowSecondsOfDay = nowSecondsOfDay
+        )
+    }
+
+    /**
+     * Exact hour/minute/second countdown until an enabled alarm's next daily trigger.
+     */
+    fun alarmCountdownLabel(
+        alarmTimeMinutes: Long,
+        nowSecondsOfDay: Long
+    ): String {
+        val targetSec = alarmTimeMinutes.coerceIn(0L, 1439L) * 60L
+        val safeNow = nowSecondsOfDay.coerceIn(0L, 86399L)
+        val diff = ((targetSec - safeNow) + 86400L) % 86400L
+        if (diff == 0L) return "Ringing now"
+        val hours = diff / 3600L
+        val mins = (diff % 3600L) / 60L
+        val secs = diff % 60L
+        return when {
+            hours > 0L -> "Upcoming in ${hours}h ${mins}m ${secs}s"
+            mins > 0L -> "Upcoming in ${mins}m ${secs}s"
+            else -> "Upcoming in ${secs}s"
+        }
+    }
+
+    /**
+     * Checks whether an alarm is allowed to stay active under single-tag isolation.
+     * Manual alarms (blank tagId) stay allowed; schedule-tagged alarms are allowed ONLY if they match [isolatedTagId].
+     */
+    fun isAlarmAllowedInSingleTagMode(
+        alarm: AlarmItem,
+        isolatedTagId: String?,
+        customTags: List<CustomTag> = emptyList()
+    ): Boolean {
+        if (isolatedTagId.isNullOrBlank()) return true
+        if (alarm.tagId.isBlank()) return true
+        return matchesTag(alarm.tagId, isolatedTagId, customTags)
     }
 
     /**

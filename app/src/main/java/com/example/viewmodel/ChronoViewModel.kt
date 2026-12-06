@@ -178,16 +178,22 @@ class ChronoViewModel(
     private val _activeTimers = MutableStateFlow<List<ActiveTimerRun>>(emptyList())
     val activeTimers: StateFlow<List<ActiveTimerRun>> = _activeTimers.asStateFlow()
 
-    private val _autoStartTagId = MutableStateFlow<String?>(null)
+    private val restoredAutoTagId: String? = alarmScheduler.getActiveAutoTagPreference()
+
+    private val _autoStartTagId = MutableStateFlow<String?>(restoredAutoTagId)
     val autoStartTagId: StateFlow<String?> = _autoStartTagId.asStateFlow()
 
     private val _isolateOtherTags = MutableStateFlow(alarmScheduler.getIsolateOtherTagsPreference())
     val isolateOtherTags: StateFlow<Boolean> = _isolateOtherTags.asStateFlow()
 
-    private val _autoStartMinStartSeconds = MutableStateFlow<Long?>(null)
+    private val _autoStartMinStartSeconds = MutableStateFlow<Long?>(
+        if (restoredAutoTagId != null) {
+            (ScheduledMultiTimerPlanner.currentSecondsOfDay() - ScheduledMultiTimerPlanner.AUTO_START_GRACE_SECONDS).coerceAtLeast(0L)
+        } else null
+    )
     val autoStartMinStartSeconds: StateFlow<Long?> = _autoStartMinStartSeconds.asStateFlow()
 
-    private val _selectedTimerTagId = MutableStateFlow<String?>(BuiltInTags.COLLEGE)
+    private val _selectedTimerTagId = MutableStateFlow<String?>(restoredAutoTagId ?: BuiltInTags.COLLEGE)
     val selectedTimerTagId: StateFlow<String?> = _selectedTimerTagId.asStateFlow()
 
     private val _clockSecondsOfDay = MutableStateFlow(ScheduledMultiTimerPlanner.currentSecondsOfDay())
@@ -216,6 +222,16 @@ class ChronoViewModel(
 
     private fun currentIsolatedTagId(): String? =
         if (_isolateOtherTags.value) _autoStartTagId.value?.takeIf { it.isNotBlank() } else null
+
+    private fun scheduleAlarmIfAllowed(alarm: AlarmItem) {
+        val isolatedTag = currentIsolatedTagId()
+        val customTags = currentCustomTags()
+        if (ScheduledMultiTimerPlanner.isAlarmAllowedInSingleTagMode(alarm, isolatedTag, customTags)) {
+            alarmScheduler.scheduleAlarm(alarm)
+        } else {
+            alarmScheduler.cancelAlarm(alarm.id)
+        }
+    }
 
     private fun stopAndCancelTimerRuns(runs: List<ActiveTimerRun>) {
         runs.forEach { run ->
@@ -340,7 +356,7 @@ class ChronoViewModel(
                         scheduleId = newId,
                         tagId = draft.tagId,
                         repeatDaily = draft.permanent || draft.tempDurationHours >= 24L
-                    ).onSuccess { alarmScheduler.scheduleAlarm(it) }
+                    ).onSuccess { scheduleAlarmIfAllowed(it) }
                 }
                 if (draft.enabled && prefs.autoTimerEnabled && draft.autoTimer) {
                     repository.addTimer(
@@ -580,7 +596,7 @@ class ChronoViewModel(
                 tagId = item.tagId,
                 repeatDaily = true
             ).onSuccess { alarm ->
-                alarmScheduler.scheduleAlarm(alarm)
+                scheduleAlarmIfAllowed(alarm)
                 postNotice("Alarm set for ${formatTime12h(alarm.timeMinutes)} (${alarm.label})")
             }.onFailure {
                 postNotice("Failed to create alarm")
@@ -613,7 +629,7 @@ class ChronoViewModel(
             repository.updateAlarm(alarm.id, enabled = nextEnabled)
                 .onSuccess {
                     if (nextEnabled) {
-                        alarmScheduler.scheduleAlarm(alarm.copy(enabled = true))
+                        scheduleAlarmIfAllowed(alarm.copy(enabled = true))
                     } else {
                         alarmScheduler.cancelAlarm(alarm.id)
                     }
@@ -642,14 +658,20 @@ class ChronoViewModel(
     fun autoSetAlarmsFromSchedule(tagFilter: String? = null) {
         viewModelScope.launch {
             val prefs = preferencesState.value
+            val customTags = currentCustomTags()
+            val effectiveTagFilter = tagFilter ?: currentIsolatedTagId()
             val existingScheduleIds = currentAlarms().mapNotNull { it.scheduleId.takeIf(String::isNotBlank) }.toSet()
             val candidates = currentSchedules().filter { item ->
                 item.enabled &&
-                    (tagFilter == null || item.tagId == tagFilter) &&
+                    (effectiveTagFilter == null || ScheduledMultiTimerPlanner.matchesTag(item.tagId, effectiveTagFilter, customTags)) &&
                     item.id !in existingScheduleIds
             }
+            val scopeLabel = effectiveTagFilter?.let { BuiltInTags.displayName(it, customTags) }
             if (candidates.isEmpty()) {
-                postNotice("All enabled schedule alarms are already set")
+                postNotice(
+                    if (scopeLabel != null) "All enabled $scopeLabel alarms are already set"
+                    else "All enabled schedule alarms are already set"
+                )
                 return@launch
             }
             var createdCount = 0
@@ -665,11 +687,12 @@ class ChronoViewModel(
                     repeatDaily = true
                 )
                 res.onSuccess { alarm ->
-                    alarmScheduler.scheduleAlarm(alarm)
+                    scheduleAlarmIfAllowed(alarm)
                     createdCount++
                 }
             }
-            postNotice("Auto-set $createdCount schedule alarms (${prefs.autoAlarmLeadMinutes}m lead)")
+            val tagSuffix = if (scopeLabel != null) " for $scopeLabel" else ""
+            postNotice("Auto-set $createdCount schedule alarms$tagSuffix (${prefs.autoAlarmLeadMinutes}m lead)")
         }
     }
 
@@ -685,6 +708,23 @@ class ChronoViewModel(
     }
 
     // --- TIMER, AUTO-TIMER & 1-CLICK MULTI-TIMER ENGINE ---
+
+    /**
+     * Master Single-Tag Mode selector: activates ONLY [tagId] for scheduled timers, schedule alarms,
+     * and 10-min early alerts, immediately stopping & silencing every other tag.
+     * Passing null/blank stops ALL tags' scheduled timers.
+     */
+    fun selectExclusiveActiveTag(tagId: String?) {
+        val customTags = currentCustomTags()
+        val canonical = tagId?.let { ScheduledMultiTimerPlanner.canonicalTagId(it, customTags) }
+        if (canonical.isNullOrBlank()) {
+            setAutoStartForTag(null, false)
+            return
+        }
+        _isolateOtherTags.value = true
+        _selectedTimerTagId.value = canonical
+        setAutoStartForTag(canonical, true)
+    }
 
     fun setIsolateOtherTags(enabled: Boolean) {
         val nowMillis = System.currentTimeMillis()
@@ -1402,8 +1442,16 @@ class ChronoViewModel(
         }
 
         // Keep live Timer & Alarm status bar icons synced (respecting tag isolation)
+        val activeTimersForSummary = if (isolatedTag != null) {
+            _activeTimers.value.filter { run ->
+                !ScheduledMultiTimerPlanner.isScheduledTimerRun(run) ||
+                    (run.tagId.isNotBlank() && ScheduledMultiTimerPlanner.matchesTag(run.tagId, isolatedTag, customTags))
+            }
+        } else {
+            _activeTimers.value
+        }
         val timerSummary = ScheduledMultiTimerPlanner.summarizeTimerStatusNotification(
-            activeTimers = _activeTimers.value,
+            activeTimers = activeTimersForSummary,
             timeline = timeline,
             autoStartEnabled = autoStartEnabled,
             nowSecondsOfDay = nowSeconds,
@@ -1411,12 +1459,8 @@ class ChronoViewModel(
             minStartSecondsOfDay = minStart
         )
         alarmScheduler.updateActiveTimerStatusNotification(timerSummary)
-        val visibleAlarms = if (isolatedTag != null) {
-            currentAlarms().filter {
-                it.tagId.isBlank() || ScheduledMultiTimerPlanner.matchesTag(it.tagId, isolatedTag, customTags)
-            }
-        } else {
-            currentAlarms()
+        val visibleAlarms = currentAlarms().filter {
+            ScheduledMultiTimerPlanner.isAlarmAllowedInSingleTagMode(it, isolatedTag, customTags)
         }
         alarmScheduler.updateActiveAlarmStatusNotification(visibleAlarms)
     }
