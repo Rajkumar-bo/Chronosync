@@ -45,7 +45,8 @@ data class BatchLaunchPlan(
     val newlyTriggeredSlotKeys: Set<String>,
     val startedNowCount: Int,
     val armedUpcomingRuns: List<ActiveTimerRun>,
-    val skippedPastCount: Int = 0
+    val skippedPastCount: Int = 0,
+    val skippedScheduleIds: List<String> = emptyList()
 )
 
 data class DisplayTimelinePartition(
@@ -481,6 +482,7 @@ object ScheduledMultiTimerPlanner {
         val newlyCreated = mutableListOf<ActiveTimerRun>()
         val newlyTriggered = mutableSetOf<String>()
         val armedUpcoming = mutableListOf<ActiveTimerRun>()
+        val skippedScheduleIds = mutableListOf<String>()
         var startedNowCount = 0
         var skippedPastCount = 0
         val lateCutoffSec = (nowSecondsOfDay - AUTO_START_GRACE_SECONDS).coerceAtLeast(0L)
@@ -554,6 +556,7 @@ object ScheduledMultiTimerPlanner {
                     else -> {
                         // Already late / past schedule time today (e.g. 8:00 & 9:00 when tapping at 9:15/9:40) -> skip
                         skippedPastCount++
+                        if (linked.id.isNotBlank()) skippedScheduleIds.add(linked.id)
                     }
                 }
             } else {
@@ -579,8 +582,45 @@ object ScheduledMultiTimerPlanner {
             newlyTriggeredSlotKeys = newlyTriggered,
             startedNowCount = startedNowCount,
             armedUpcomingRuns = armedUpcoming,
-            skippedPastCount = skippedPastCount
+            skippedPastCount = skippedPastCount,
+            skippedScheduleIds = skippedScheduleIds
         )
+    }
+
+    /**
+     * Finds enabled, non-expired schedules whose daily time slot [startSec, endSec) has already ended
+     * (nowSecondsOfDay >= endSec) so their circle check icon can be ticked automatically.
+     * Excludes schedules with a currently active (running or paused) timer card and respects
+     * any schedule the user manually unchecked today.
+     */
+    fun findElapsedSchedulesToAutoTick(
+        schedules: List<ScheduleItem>,
+        activeTimers: List<ActiveTimerRun>,
+        nowSecondsOfDay: Long,
+        nowEpochMillis: Long,
+        todayKey: String,
+        alreadyAutoCompletedKeys: Set<String> = emptySet(),
+        manuallyUncheckedKeys: Set<String> = emptySet()
+    ): List<ScheduleItem> {
+        val activeLiveScheduleIds = activeTimers
+            .filter { !it.finished && !it.waitingForSchedule && it.scheduleId.isNotBlank() }
+            .map { it.scheduleId }
+            .toSet()
+
+        return schedules.filter { item ->
+            if (item.id.isBlank() || !item.enabled) return@filter false
+            if (item.isExpired(nowEpochMillis)) return@filter false
+            if (item.isCompletedToday(todayKey)) return@filter false
+            if (item.id in activeLiveScheduleIds) return@filter false
+
+            val key = slotKey(todayKey, item.id, item.timeMinutes)
+            if (key in alreadyAutoCompletedKeys || key in manuallyUncheckedKeys) return@filter false
+
+            val startSec = item.timeMinutes.coerceIn(0L, 1439L) * 60L
+            val durationSec = item.durationMinutes.coerceAtLeast(1L) * 60L
+            val endSec = startSec + durationSec
+            nowSecondsOfDay >= endSec
+        }
     }
 
     /**

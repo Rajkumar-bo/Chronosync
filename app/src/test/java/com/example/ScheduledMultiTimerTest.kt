@@ -782,4 +782,82 @@ class ScheduledMultiTimerTest {
             ScheduledMultiTimerPlanner.filterTimersByTag(allTimers, schedules, customTags, BuiltInTags.COLLEGE).map { it.id }
         )
     }
+
+    @Test
+    fun autoTicksElapsedAndSkippedSchedulesWhileRespectingActiveTimersAndManualUncheck() {
+        val s800 = ScheduleItem(
+            id = "sched_800",
+            title = "Morning Prep",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 8L * 60L,
+            durationMinutes = 30L, // ends 08:30
+            enabled = true
+        )
+        val s900 = ScheduleItem(
+            id = "sched_900",
+            title = "Extended Lab",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 9L * 60L,
+            durationMinutes = 30L, // ends 09:30, but still actively running via +1m
+            enabled = true
+        )
+        val s915ManuallyUnchecked = ScheduleItem(
+            id = "sched_915",
+            title = "Redo Notes",
+            tagId = BuiltInTags.VACATION,
+            timeMinutes = 9L * 60L + 15L,
+            durationMinutes = 15L, // ends 09:30, manually unchecked by user
+            enabled = true
+        )
+        val s1000Upcoming = ScheduleItem(
+            id = "sched_1000",
+            title = "Upcoming Lecture",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 10L * 60L,
+            durationMinutes = 45L, // starts 10:00 (still left!)
+            enabled = true
+        )
+        val schedules = listOf(s800, s900, s915ManuallyUnchecked, s1000Upcoming)
+
+        // At 09:35 AM, s900 has an active running timer card (user extended it with +1m)
+        val runningS900 = ActiveTimerRun(
+            runId = "run_900",
+            timerId = "t_900",
+            label = s900.title,
+            totalSeconds = 1860L,
+            remainingSeconds = 60L,
+            running = true,
+            finished = false,
+            scheduleId = s900.id,
+            tagId = BuiltInTags.COLLEGE
+        )
+        val manualUncheckedKey = ScheduledMultiTimerPlanner.slotKey(today, s915ManuallyUnchecked.id, s915ManuallyUnchecked.timeMinutes)
+
+        val elapsedAt935 = ScheduledMultiTimerPlanner.findElapsedSchedulesToAutoTick(
+            schedules = schedules,
+            activeTimers = listOf(runningS900),
+            nowSecondsOfDay = 9L * 3600L + 35L * 60L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            manuallyUncheckedKeys = setOf(manualUncheckedKey)
+        )
+        // Only s800 is auto-ticked: s900 is still running, s915 was manually unchecked, s1000 is upcoming
+        assertEquals(listOf("sched_800"), elapsedAt935.map { it.id })
+
+        // Batch launch at 09:35 AM skips past schedules and reports their exact scheduleIds for auto-ticking
+        val timers = listOf(
+            TimerItem(id = "t_800", label = s800.title, durationSeconds = 1800L, fromSchedule = true, scheduleId = s800.id, groupName = "College"),
+            TimerItem(id = "t_1000", label = s1000Upcoming.title, durationSeconds = 2700L, fromSchedule = true, scheduleId = s1000Upcoming.id, groupName = "College")
+        )
+        val batch = ScheduledMultiTimerPlanner.planBatchLaunch(
+            timersToLaunch = timers,
+            schedules = schedules,
+            existingActiveTimers = emptyList(),
+            nowSecondsOfDay = 9L * 3600L + 35L * 60L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today
+        )
+        assertEquals(listOf("sched_800"), batch.skippedScheduleIds)
+        assertEquals(listOf("sched_1000"), batch.armedUpcomingRuns.map { it.scheduleId })
+    }
 }

@@ -202,6 +202,8 @@ class ChronoViewModel(
 
     private val autoTriggeredSlotKeys = mutableSetOf<String>()
     private val dismissedSlotKeys = mutableSetOf<String>()
+    private val autoCompletedScheduleKeys = mutableSetOf<String>()
+    private val manuallyUncheckedScheduleKeys = mutableSetOf<String>()
     private val scheduledOsTimerEndpoints = mutableMapOf<String, Long>()
     private var lastEvaluatedDateKey: String = todayDateKey()
 
@@ -359,7 +361,16 @@ class ChronoViewModel(
     fun toggleScheduleCompletedToday(item: ScheduleItem) {
         viewModelScope.launch {
             val today = todayDateKey()
+            val key = ScheduledMultiTimerPlanner.slotKey(today, item.id, item.timeMinutes)
             val nextCompletedDate = if (item.isCompletedToday(today)) "" else today
+            if (nextCompletedDate.isEmpty()) {
+                // Respect manual uncheck so elapsed auto-tick doesn't re-tick this item today
+                manuallyUncheckedScheduleKeys.add(key)
+                autoCompletedScheduleKeys.remove(key)
+            } else {
+                manuallyUncheckedScheduleKeys.remove(key)
+                autoCompletedScheduleKeys.add(key)
+            }
             repository.updateScheduleItem(
                 scheduleId = item.id,
                 completedDate = nextCompletedDate
@@ -666,15 +677,23 @@ class ChronoViewModel(
                 nowSecondsOfDay = nowSeconds,
                 minStartSecondsOfDay = minStart
             )
+            val skippedIds = partition.skippedEarlierToday.map { it.scheduleId }
+            if (skippedIds.isNotEmpty()) {
+                markSchedulesAutoCompletedToday(
+                    scheduleIds = skippedIds,
+                    todayKey = today,
+                    respectManualUncheck = true
+                )
+            }
             val skipped = partition.skippedEarlierToday.size
             val nextUpcoming = partition.upcomingOrActive.firstOrNull()
             val notice = when {
                 nextUpcoming != null -> {
-                    val skippedNote = if (skipped > 0) " (skipped $skipped earlier)" else ""
+                    val skippedNote = if (skipped > 0) " (skipped & ticked $skipped earlier)" else ""
                     "Auto-start ON for $tagName only — next: ${formatTime12h(nextUpcoming.timeMinutes)} ${nextUpcoming.label}$skippedNote"
                 }
                 skipped > 0 ->
-                    "Auto-start ON for $tagName only — $skipped earlier schedules passed; ready for tomorrow"
+                    "Auto-start ON for $tagName only — $skipped earlier schedules passed & ticked; ready for tomorrow"
                 else ->
                     "Auto-start ON for $tagName only"
             }
@@ -938,6 +957,13 @@ class ChronoViewModel(
         plan.armedUpcomingRuns.forEach { armed ->
             if (armed.slotKey.isNotBlank()) dismissedSlotKeys.remove(armed.slotKey)
         }
+        if (plan.skippedScheduleIds.isNotEmpty()) {
+            markSchedulesAutoCompletedToday(
+                scheduleIds = plan.skippedScheduleIds,
+                todayKey = today,
+                respectManualUncheck = true
+            )
+        }
         _activeTimers.value = plan.updatedActiveTimers
         syncOsTimerCompletionAlarms(nowMillis)
         ensureTickerRunning()
@@ -1064,15 +1090,61 @@ class ChronoViewModel(
             if (target.slotKey.isNotBlank()) {
                 dismissedSlotKeys.add(target.slotKey)
             }
+            if (target.scheduleId.isNotBlank()) {
+                markSchedulesAutoCompletedToday(
+                    scheduleIds = listOf(target.scheduleId),
+                    respectManualUncheck = false
+                )
+            }
         }
         _activeTimers.update { list -> list.filterNot { it.runId == runId } }
         syncOsTimerCompletionAlarms()
+    }
+
+    private fun markSchedulesAutoCompletedToday(
+        scheduleIds: Collection<String>,
+        todayKey: String = todayDateKey(),
+        respectManualUncheck: Boolean = false
+    ) {
+        if (scheduleIds.isEmpty()) return
+        val idSet = scheduleIds.filter { it.isNotBlank() }.toSet()
+        if (idSet.isEmpty()) return
+        val targets = currentSchedules().filter { item ->
+            if (item.id !in idSet) return@filter false
+            if (item.isCompletedToday(todayKey)) return@filter false
+            val key = ScheduledMultiTimerPlanner.slotKey(todayKey, item.id, item.timeMinutes)
+            if (key in autoCompletedScheduleKeys) return@filter false
+            if (respectManualUncheck && key in manuallyUncheckedScheduleKeys) return@filter false
+            true
+        }
+        if (targets.isEmpty()) return
+
+        targets.forEach { item ->
+            val key = ScheduledMultiTimerPlanner.slotKey(todayKey, item.id, item.timeMinutes)
+            autoCompletedScheduleKeys.add(key)
+            if (!respectManualUncheck) {
+                manuallyUncheckedScheduleKeys.remove(key)
+            }
+        }
+
+        viewModelScope.launch {
+            targets.forEach { item ->
+                repository.updateScheduleItem(
+                    scheduleId = item.id,
+                    completedDate = todayKey
+                ).onFailure { err ->
+                    Log.w(VM_TAG, "Auto-tick schedule ${item.id} failed", err)
+                }
+            }
+        }
     }
 
     private fun resetDailySlotKeysIfNeeded(todayKey: String) {
         if (todayKey != lastEvaluatedDateKey) {
             autoTriggeredSlotKeys.clear()
             dismissedSlotKeys.clear()
+            autoCompletedScheduleKeys.clear()
+            manuallyUncheckedScheduleKeys.clear()
             _autoStartMinStartSeconds.value = null
             lastEvaluatedDateKey = todayKey
         }
@@ -1196,6 +1268,25 @@ class ChronoViewModel(
         if (plan.updatedActiveTimers != _activeTimers.value) {
             _activeTimers.value = plan.updatedActiveTimers
         }
+
+        // Automatically tick circle icons for schedules whose daily time window has passed
+        val elapsedToTick = ScheduledMultiTimerPlanner.findElapsedSchedulesToAutoTick(
+            schedules = schedules,
+            activeTimers = _activeTimers.value,
+            nowSecondsOfDay = nowSeconds,
+            nowEpochMillis = nowEpochMillis,
+            todayKey = today,
+            alreadyAutoCompletedKeys = autoCompletedScheduleKeys,
+            manuallyUncheckedKeys = manuallyUncheckedScheduleKeys
+        )
+        if (elapsedToTick.isNotEmpty()) {
+            markSchedulesAutoCompletedToday(
+                scheduleIds = elapsedToTick.map { it.id },
+                todayKey = today,
+                respectManualUncheck = true
+            )
+        }
+
         syncOsTimerCompletionAlarms(nowEpochMillis)
         if (plan.newlyStartedRuns.isNotEmpty()) {
             val summary = if (plan.newlyStartedRuns.size == 1) {
@@ -1222,11 +1313,19 @@ class ChronoViewModel(
                 if (current.any { it.running && !it.finished && !it.waitingForSchedule }) {
                     val (ticked, justFinished) = ScheduledMultiTimerPlanner.tickRunningTimers(current, nowMillis)
                     _activeTimers.value = ScheduledMultiTimerPlanner.sortActiveRuns(ticked)
+                    val finishedScheduleIds = justFinished.mapNotNull { it.scheduleId.takeIf(String::isNotBlank) }
+                    if (finishedScheduleIds.isNotEmpty()) {
+                        markSchedulesAutoCompletedToday(
+                            scheduleIds = finishedScheduleIds,
+                            todayKey = todayDateKey(nowMillis),
+                            respectManualUncheck = false
+                        )
+                    }
                     justFinished.forEach { done ->
                         val alertId = ScheduledMultiTimerPlanner.alertIdFor(done)
                         scheduledOsTimerEndpoints.remove(alertId)
                         alarmScheduler.notifyTimerCompleted(alertId, done.label)
-                        postNotice("Timer completed: ${done.label} — ringing now!")
+                        postNotice("Timer completed: ${done.label} — ticked off & ringing now!")
                     }
                 }
 
