@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import com.example.data.AlarmItem
 import com.example.data.ScheduleItem
 import com.example.data.formatTime12h
@@ -19,6 +20,7 @@ private const val PREFS_EARLY_ALERTS = "chronosync_early_alert_ids"
 private const val KEY_TRACKED_IDS = "tracked_schedule_ids"
 private const val KEY_TRACKED_TIMER_IDS = "tracked_timer_ids"
 private const val KEY_ACTIVE_AUTO_TAG = "active_auto_start_tag_id"
+private const val KEY_ACTIVE_AUTO_TAG_ALIASES = "active_auto_start_tag_aliases"
 private const val KEY_ISOLATE_OTHER_TAGS = "isolate_other_tags_enabled"
 private const val EARLY_ALERT_LEAD_MINUTES = 10L
 
@@ -62,15 +64,20 @@ class AlarmScheduler(private val context: Context) {
         }
 
         val triggerAtMillis = nextTriggerMillisForMinutes(alarm.timeMinutes)
-        val pendingIntent = buildPendingIntent(alarm.id, alarm.label)
+        val pendingIntent = buildPendingIntent(alarm.id, alarm.label, alarm.tagId)
         scheduleAlarmClockOrExact(manager, triggerAtMillis, pendingIntent, "alarm ${alarm.id}")
     }
 
     fun cancelAlarm(alarmId: String) {
         if (alarmId.isBlank()) return
         val manager = alarmManager ?: return
-        val pendingIntent = buildPendingIntent(alarmId, "")
+        val pendingIntent = buildPendingIntent(alarmId, "", "")
         manager.cancel(pendingIntent)
+        try {
+            NotificationManagerCompat.from(context).cancel(alarmId.hashCode())
+        } catch (_: Exception) {
+            // Ignore
+        }
     }
 
     fun syncAllAlarms(
@@ -99,11 +106,22 @@ class AlarmScheduler(private val context: Context) {
     fun getIsolateOtherTagsPreference(): Boolean =
         trackingPrefs.getBoolean(KEY_ISOLATE_OTHER_TAGS, true)
 
-    fun setTimerIsolationState(activeAutoTagId: String?, isolateOtherTags: Boolean) {
+    fun setTimerIsolationState(
+        activeAutoTagId: String?,
+        isolateOtherTags: Boolean,
+        allowedTagAliases: Set<String> = emptySet()
+    ) {
+        val normalizedAliases = buildSet {
+            activeAutoTagId?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            allowedTagAliases.forEach { alias ->
+                alias.trim().takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+        }
         trackingPrefs.edit()
             .putString(KEY_ACTIVE_AUTO_TAG, activeAutoTagId.orEmpty())
+            .putStringSet(KEY_ACTIVE_AUTO_TAG_ALIASES, normalizedAliases)
             .putBoolean(KEY_ISOLATE_OTHER_TAGS, isolateOtherTags)
-            .apply()
+            .commit()
     }
 
     fun clearStatusNotificationCache() {
@@ -193,7 +211,8 @@ class AlarmScheduler(private val context: Context) {
                     scheduleId = item.id,
                     label = item.title,
                     eventTimeText = formatTime12h(item.timeMinutes),
-                    isSnoozed = false
+                    isSnoozed = false,
+                    tagId = item.tagId
                 )
                 scheduleTrigger(manager, triggerAtMillis, pendingIntent, "earlyAlert ${item.id}")
             } else {
@@ -201,11 +220,11 @@ class AlarmScheduler(private val context: Context) {
             }
         }
 
-        // Cancel any previously tracked schedule IDs that were deleted
+        // Cancel any previously tracked schedule IDs that were deleted or muted
         (previousIds - activeIds).forEach { staleId ->
             cancelEarlyAlert(manager, staleId)
         }
-        trackingPrefs.edit().putStringSet(KEY_TRACKED_IDS, activeIds).apply()
+        trackingPrefs.edit().putStringSet(KEY_TRACKED_IDS, activeIds).commit()
     }
 
     fun scheduleSnoozedEarlyAlert(
@@ -297,11 +316,17 @@ class AlarmScheduler(private val context: Context) {
         toCancel.forEach { staleId ->
             if (staleId.isNotBlank()) {
                 manager.cancel(buildTimerFinishedPendingIntent(staleId, "", ""))
+                try {
+                    NotificationManagerCompat.from(context)
+                        .cancel(ChronoAlarmReceiver.timerNotificationId(staleId))
+                } catch (_: Exception) {
+                    // Ignore
+                }
             }
         }
         val nextTracked = activeTimerAlertIds.filter { it.isNotBlank() }.toSet()
         if (nextTracked != persisted) {
-            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, nextTracked).apply()
+            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, nextTracked).commit()
         }
     }
 
@@ -439,11 +464,16 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
-    private fun buildPendingIntent(alarmId: String, label: String): PendingIntent {
+    private fun buildPendingIntent(
+        alarmId: String,
+        label: String,
+        tagId: String = ""
+    ): PendingIntent {
         val intent = Intent(context, ChronoAlarmReceiver::class.java).apply {
             putExtra(ChronoAlarmReceiver.EXTRA_ALARM_ID, alarmId)
             putExtra(ChronoAlarmReceiver.EXTRA_LABEL, label)
             putExtra(ChronoAlarmReceiver.EXTRA_IS_TIMER, false)
+            putExtra(ChronoAlarmReceiver.EXTRA_TAG_ID, tagId)
         }
         return PendingIntent.getBroadcast(
             context,
@@ -477,7 +507,8 @@ class AlarmScheduler(private val context: Context) {
         scheduleId: String,
         label: String,
         eventTimeText: String,
-        isSnoozed: Boolean
+        isSnoozed: Boolean,
+        tagId: String = ""
     ): PendingIntent {
         val intent = Intent(context, ChronoAlarmReceiver::class.java).apply {
             action = ChronoAlarmReceiver.ACTION_EARLY_ALERT
@@ -485,6 +516,7 @@ class AlarmScheduler(private val context: Context) {
             putExtra(ChronoAlarmReceiver.EXTRA_LABEL, label)
             putExtra(ChronoAlarmReceiver.EXTRA_EVENT_TIME, eventTimeText)
             putExtra(ChronoAlarmReceiver.EXTRA_IS_SNOOZED, isSnoozed)
+            putExtra(ChronoAlarmReceiver.EXTRA_TAG_ID, tagId)
         }
         val requestCode = ChronoAlarmReceiver.earlyAlertNotificationId(scheduleId) +
             if (isSnoozed) 303 else 0

@@ -275,7 +275,7 @@ fun ClockScreen(
                         }
                     }
                     SubTabPill(
-                        label = "Multi-Timers ($visibleActiveCount)",
+                        label = "Timers ($visibleActiveCount)",
                         icon = Icons.Filled.Timer,
                         selected = selectedSubTab == 1,
                         onBannerColor = onActiveAccent,
@@ -327,6 +327,7 @@ fun ClockScreen(
                 accentColor = sectionColors.alarms,
                 canScheduleExactAlarms = canScheduleExactAlarms,
                 onSelectExclusiveActiveTag = onSelectExclusiveActiveTag,
+                onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 onAutoSetAlarmsFromSchedule = onAutoSetAlarmsFromSchedule,
                 onPickFromSchedule = { showPickScheduleAlarmDialog = true },
@@ -484,7 +485,10 @@ private fun SubTabPill(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (selected) accent else onBannerColor
+                color = if (selected) accent else onBannerColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -502,6 +506,7 @@ private fun AlarmsTabContent(
     accentColor: Color,
     canScheduleExactAlarms: Boolean,
     onSelectExclusiveActiveTag: (String?) -> Unit,
+    onTurnOffOtherTagsScheduledTimers: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onAutoSetAlarmsFromSchedule: () -> Unit,
     onPickFromSchedule: () -> Unit,
@@ -548,7 +553,8 @@ private fun AlarmsTabContent(
                 schedules = schedules,
                 activeAutoTagId = autoStartTagId,
                 accentColor = accentColor,
-                onSelectExclusiveActiveTag = onSelectExclusiveActiveTag
+                onSelectExclusiveActiveTag = onSelectExclusiveActiveTag,
+                onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers
             )
         }
 
@@ -1034,7 +1040,8 @@ private fun TimersTabContent(
                 schedules = schedules,
                 activeAutoTagId = autoStartTagId,
                 accentColor = accentColor,
-                onSelectExclusiveActiveTag = onSelectExclusiveActiveTag
+                onSelectExclusiveActiveTag = onSelectExclusiveActiveTag,
+                onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers
             )
         }
 
@@ -1531,17 +1538,41 @@ private fun TimersTabContent(
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .padding(end = 8.dp)
+                                            .padding(end = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
-                                        Text(
-                                            text = "Off Other Tags' Timers & Alerts",
-                                            style = MaterialTheme.typography.titleSmall
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Only Run Active Tag",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (isolateOtherTags) Color(0xFF10B981).copy(alpha = 0.16f)
+                                                else MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = if (isolateOtherTags) "LOCKED" else "OFF",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isolateOtherTags) Color(0xFF10B981) else MaterialTheme.colorScheme.error,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = if (isolateOtherTags) {
-                                                "Blocks & stops all other tags' scheduled timers, schedule alarms, and early alerts while $selectedTagName Auto-Start is ON."
+                                                "Blocks all other tags' timers, alarms & background alerts so only the active tag runs."
                                             } else {
-                                                "Other tags' scheduled timers & alerts can run alongside $selectedTagName."
+                                                "Other tags' timers & alerts are NOT blocked. Turn ON to isolate a single tag."
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1565,6 +1596,9 @@ private fun TimersTabContent(
                                         haptics.heavyAction()
                                         onTurnOffOtherTagsScheduledTimers()
                                     },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("off_other_tags_timers_button")
@@ -1576,7 +1610,12 @@ private fun TimersTabContent(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "Off All Other Tags' Scheduled Timers Now",
+                                        text = if (activeAutoTagName != null) {
+                                            "Stop All Other Tags Now"
+                                        } else {
+                                            "Stop ALL Timers & Alerts Now"
+                                        },
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis
@@ -1594,124 +1633,220 @@ private fun TimersTabContent(
                         } else {
                             selectedTagName
                         }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                        var showStoppedSchedules by remember(selectedTimerTagId, isEffectiveTimelineRunning) {
+                            mutableStateOf(false)
+                        }
+
+                        if (!isEffectiveTimelineRunning) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = if (isEffectiveTimelineRunning) Icons.Filled.AutoMode else Icons.Filled.NotificationsOff,
-                                        contentDescription = null,
-                                        tint = if (isEffectiveTimelineRunning) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = when {
-                                            !isEffectiveTimelineRunning ->
-                                                "$timelineScopeLabel • STOPPED (${upcomingList.size} schedule(s) off)"
-                                            upcomingList.isEmpty() ->
-                                                "$timelineScopeLabel • All ${skippedList.size} earlier schedules passed today"
-                                            else ->
-                                                "$timelineScopeLabel Active Auto-Start Order (${upcomingList.size} upcoming)"
-                                        },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (isEffectiveTimelineRunning) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                upcomingList.take(4).forEachIndexed { idx, entry ->
-                                    val isRunningNow = activeTimers.any {
-                                        !it.finished && it.running && it.scheduleId == entry.scheduleId
-                                    }
-                                    val isWaitingArmed = activeTimers.any {
-                                        !it.finished && it.waitingForSchedule && it.scheduleId == entry.scheduleId
-                                    }
-                                    val statusText = ScheduledMultiTimerPlanner.scheduleDisplayStatus(
-                                        entryTagId = entry.tagId,
-                                        timeMinutes = entry.timeMinutes,
-                                        durationSeconds = entry.durationSeconds,
-                                        nowSecondsOfDay = nowSecondsOfDay,
-                                        isRunningNow = isRunningNow,
-                                        isWaitingCardArmed = isWaitingArmed,
-                                        activeAutoStartTagId = autoStartTagId,
-                                        customTags = customTags
-                                    )
-                                    val isCountingDown = statusText.startsWith("Starts in") || statusText == "Active slot now"
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(end = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        Icon(
+                                            imageVector = Icons.Filled.NotificationsOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "$timelineScopeLabel Timers Are STOPPED",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    Text(
+                                        text = if (activeAutoTagName != null) {
+                                            "Only $activeAutoTagName is running. None of these ${scheduledTimeline.size} schedule(s) will start, count down, or ring."
+                                        } else {
+                                            "Auto-Start is OFF. None of these ${scheduledTimeline.size} schedule(s) will start, count down, or ring."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    TextButton(
+                                        onClick = { showStoppedSchedules = !showStoppedSchedules },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                        modifier = Modifier.testTag("toggle_stopped_schedules_button")
+                                    ) {
+                                        Text(
+                                            text = if (showStoppedSchedules) {
+                                                "Hide stopped schedules"
+                                            } else {
+                                                "View ${scheduledTimeline.size} stopped schedule(s)"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                    if (showStoppedSchedules) {
+                                        scheduledTimeline.take(6).forEachIndexed { idx, entry ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "#${idx + 1}  ${formatTime12h(entry.timeMinutes)}  ${entry.label}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .padding(end = 8.dp)
+                                                )
+                                                Text(
+                                                    text = "Stopped",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                        if (scheduledTimeline.size > 6) {
+                                            Text(
+                                                text = "+${scheduledTimeline.size - 6} more stopped schedule(s)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoMode,
+                                            contentDescription = null,
+                                            tint = accentColor,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (upcomingList.isEmpty()) {
+                                                "$timelineScopeLabel • All ${skippedList.size} earlier schedules passed today"
+                                            } else {
+                                                "$timelineScopeLabel Active Auto-Start (${upcomingList.size} upcoming)"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = accentColor
+                                        )
+                                    }
+                                    upcomingList.take(4).forEachIndexed { idx, entry ->
+                                        val isRunningNow = activeTimers.any {
+                                            !it.finished && it.running && it.scheduleId == entry.scheduleId
+                                        }
+                                        val isWaitingArmed = activeTimers.any {
+                                            !it.finished && it.waitingForSchedule && it.scheduleId == entry.scheduleId
+                                        }
+                                        val statusText = ScheduledMultiTimerPlanner.scheduleDisplayStatus(
+                                            entryTagId = entry.tagId,
+                                            timeMinutes = entry.timeMinutes,
+                                            durationSeconds = entry.durationSeconds,
+                                            nowSecondsOfDay = nowSecondsOfDay,
+                                            isRunningNow = isRunningNow,
+                                            isWaitingCardArmed = isWaitingArmed,
+                                            activeAutoStartTagId = autoStartTagId,
+                                            customTags = customTags
+                                        )
+                                        val isCountingDown = statusText.startsWith("Starts in") || statusText == "Active slot now"
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
-                                            Text(
-                                                text = "#${idx + 1}",
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (isEffectiveTimelineRunning) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                            Text(
-                                                text = formatTime12h(entry.timeMinutes),
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "#${idx + 1}",
+                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = accentColor,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                    Text(
+                                                        text = formatTime12h(entry.timeMinutes),
+                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                                Text(
+                                                    text = statusText,
+                                                    fontFamily = if (isCountingDown) JetBrainsMonoFontFamily else null,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = when {
+                                                        isRunningNow -> Color(0xFF10B981)
+                                                        isCountingDown -> accentColor
+                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
                                             Text(
                                                 text = entry.label,
                                                 style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(start = 24.dp)
                                             )
                                         }
+                                    }
+                                    if (upcomingList.size > 4) {
                                         Text(
-                                            text = statusText,
-                                            fontFamily = if (isCountingDown) JetBrainsMonoFontFamily else null,
+                                            text = "+${upcomingList.size - 4} more upcoming timers in order",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = when {
-                                                isRunningNow -> Color(0xFF10B981)
-                                                isCountingDown -> accentColor
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            maxLines = 1,
-                                            softWrap = false
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                }
-                                if (upcomingList.size > 4) {
-                                    Text(
-                                        text = if (isEffectiveTimelineRunning) {
-                                            "+${upcomingList.size - 4} more upcoming timers in order"
-                                        } else {
-                                            "+${upcomingList.size - 4} more stopped schedule(s)"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (skippedList.isNotEmpty() && isEffectiveTimelineRunning) {
-                                    val previewTimes = skippedList.take(3).joinToString(", ") { formatTime12h(it.timeMinutes) }
-                                    val moreSuffix = if (skippedList.size > 3) " +${skippedList.size - 3} more" else ""
-                                    Text(
-                                        text = "Skipped ${skippedList.size} earlier today ($previewTimes$moreSuffix)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    if (skippedList.isNotEmpty()) {
+                                        val previewTimes = skippedList.take(3).joinToString(", ") { formatTime12h(it.timeMinutes) }
+                                        val moreSuffix = if (skippedList.size > 3) " +${skippedList.size - 3} more" else ""
+                                        Text(
+                                            text = "Skipped ${skippedList.size} earlier today ($previewTimes$moreSuffix)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1732,9 +1867,8 @@ private fun TimersTabContent(
                         val onAccent = NamedColorPalette.onColorFor(accentColor)
                         Icon(Icons.Filled.PlaylistPlay, contentDescription = null, tint = onAccent)
                         Spacer(Modifier.width(8.dp))
-                        val scopeWord = if (selectedTimerTagId != null) " $selectedTagName" else ""
                         Text(
-                            text = "Run / Arm $selectedCount$scopeWord Timers",
+                            text = "Run Selected ($selectedCount)",
                             color = onAccent,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -2063,7 +2197,8 @@ private fun SingleActiveTagFocusCard(
     schedules: List<ScheduleItem>,
     activeAutoTagId: String?,
     accentColor: Color,
-    onSelectExclusiveActiveTag: (String?) -> Unit
+    onSelectExclusiveActiveTag: (String?) -> Unit,
+    onTurnOffOtherTagsScheduledTimers: () -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
     val haptics = rememberChronoHaptics()
@@ -2180,6 +2315,38 @@ private fun SingleActiveTagFocusCard(
                         }
                     )
                 }
+            }
+            Button(
+                onClick = {
+                    haptics.heavyAction()
+                    onTurnOffOtherTagsScheduledTimers()
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("quick_stop_other_tags_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.NotificationsOff,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (activeTagName != null) {
+                        "Stop All Other Tags Now"
+                    } else {
+                        "Stop ALL Timers & Alerts Now"
+                    },
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

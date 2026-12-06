@@ -223,6 +223,20 @@ class ChronoViewModel(
     private fun currentIsolatedTagId(): String? =
         if (_isolateOtherTags.value) _autoStartTagId.value?.takeIf { it.isNotBlank() } else null
 
+    private fun aliasesForTag(tagId: String?, customTags: List<CustomTag>): Set<String> {
+        val canonical = tagId?.let { ScheduledMultiTimerPlanner.canonicalTagId(it, customTags) }
+            ?.takeIf { it.isNotBlank() }
+            ?: return emptySet()
+        return buildSet {
+            add(canonical)
+            add(BuiltInTags.displayName(canonical, customTags))
+            customTags.firstOrNull { it.id.equals(canonical, ignoreCase = true) }?.let {
+                add(it.id)
+                add(it.name)
+            }
+        }
+    }
+
     private fun scheduleAlarmIfAllowed(alarm: AlarmItem) {
         val isolatedTag = currentIsolatedTagId()
         val customTags = currentCustomTags()
@@ -243,9 +257,29 @@ class ChronoViewModel(
     }
 
     init {
-        alarmScheduler.setTimerIsolationState(_autoStartTagId.value, _isolateOtherTags.value)
+        alarmScheduler.setTimerIsolationState(
+            activeAutoTagId = _autoStartTagId.value,
+            isolateOtherTags = _isolateOtherTags.value,
+            allowedTagAliases = aliasesForTag(_autoStartTagId.value, currentCustomTags())
+        )
         viewModelScope.launch {
             repository.ensurePreferencesDocument()
+        }
+        viewModelScope.launch {
+            combine(
+                customTagsState,
+                _autoStartTagId,
+                _isolateOtherTags
+            ) { tagsUi, autoTag, isolate ->
+                val tags = (tagsUi as? UiState.Success)?.data.orEmpty()
+                Triple(tags, autoTag, isolate)
+            }.collect { (tags, autoTag, isolate) ->
+                alarmScheduler.setTimerIsolationState(
+                    activeAutoTagId = autoTag,
+                    isolateOtherTags = isolate,
+                    allowedTagAliases = aliasesForTag(autoTag, tags)
+                )
+            }
         }
         viewModelScope.launch {
             combine(
@@ -731,7 +765,11 @@ class ChronoViewModel(
         val customTags = currentCustomTags()
         val activeAutoTag = _autoStartTagId.value?.takeIf { it.isNotBlank() }
         _isolateOtherTags.value = enabled
-        alarmScheduler.setTimerIsolationState(activeAutoTag, enabled)
+        alarmScheduler.setTimerIsolationState(
+            activeAutoTagId = activeAutoTag,
+            isolateOtherTags = enabled,
+            allowedTagAliases = aliasesForTag(activeAutoTag, customTags)
+        )
         lastStaleTimerSweepSignature = null
 
         if (enabled && activeAutoTag != null) {
@@ -744,20 +782,22 @@ class ChronoViewModel(
                 stopAndCancelTimerRuns(removed)
                 _activeTimers.value = kept
             }
+            alarmScheduler.clearStatusNotificationCache()
             syncOsTimerCompletionAlarms(nowMillis)
             val activeTagName = BuiltInTags.displayName(activeAutoTag, customTags)
             val stoppedNote = if (removed.isNotEmpty()) " (stopped ${removed.size} running/waiting)" else ""
-            postNotice("Other tags' scheduled timers & alerts OFF — only $activeTagName runs$stoppedNote")
+            postNotice("Single-tag lock ON — only $activeTagName runs$stoppedNote")
         } else {
+            alarmScheduler.clearStatusNotificationCache()
             syncOsTimerCompletionAlarms(nowMillis)
             postNotice(
-                if (enabled) "Auto-shutoff for other tags enabled"
-                else "Other tags' scheduled timers & alerts allowed"
+                if (enabled) "Single-tag lock ON — other tags' timers & alerts blocked"
+                else "Single-tag lock OFF — other tags can also run"
             )
         }
     }
 
-    fun turnOffOtherTagsScheduledTimers(keepTagId: String? = _selectedTimerTagId.value ?: _autoStartTagId.value) {
+    fun turnOffOtherTagsScheduledTimers(keepTagId: String? = _autoStartTagId.value) {
         val nowMillis = System.currentTimeMillis()
         val customTags = currentCustomTags()
         val canonicalKeep = keepTagId?.let { ScheduledMultiTimerPlanner.canonicalTagId(it, customTags) }
@@ -775,18 +815,40 @@ class ChronoViewModel(
             }
             _autoStartTagId.value = null
             _autoStartMinStartSeconds.value = null
-            alarmScheduler.setTimerIsolationState(null, _isolateOtherTags.value)
-            syncOsTimerCompletionAlarms(nowMillis)
-            postNotice(
-                if (removed.isNotEmpty()) "Turned off all ${removed.size} scheduled timer(s)"
-                else "All scheduled timers are already off"
+            _isolateOtherTags.value = true
+            alarmScheduler.setTimerIsolationState(
+                activeAutoTagId = null,
+                isolateOtherTags = true,
+                allowedTagAliases = emptySet()
             )
+            alarmScheduler.stopRinging()
+            currentAlarms()
+                .filter { it.fromSchedule || it.tagId.isNotBlank() }
+                .forEach { alarmScheduler.cancelAlarm(it.id) }
+            alarmScheduler.syncEarlyAlerts(emptyList(), false)
+            val allScheduleIds = currentSchedules().mapNotNull { it.id.takeIf(String::isNotBlank) }
+            alarmScheduler.cancelStaleTimerCompletions(emptySet(), allScheduleIds)
+            scheduledOsTimerEndpoints.clear()
+            alarmScheduler.clearStatusNotificationCache()
+            syncOsTimerCompletionAlarms(nowMillis)
+            postNotice("Stopped ALL scheduled timers, alarms & background alerts")
             return
         }
 
         _isolateOtherTags.value = true
-        val effectiveGuardTag = _autoStartTagId.value?.takeIf { it.isNotBlank() } ?: canonicalKeep
-        alarmScheduler.setTimerIsolationState(effectiveGuardTag, true)
+        if (_autoStartTagId.value == null ||
+            !ScheduledMultiTimerPlanner.matchesTag(_autoStartTagId.value.orEmpty(), canonicalKeep, customTags)
+        ) {
+            val nowSeconds = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowMillis)
+            _autoStartTagId.value = canonicalKeep
+            _autoStartMinStartSeconds.value =
+                (nowSeconds - ScheduledMultiTimerPlanner.AUTO_START_GRACE_SECONDS).coerceAtLeast(0L)
+        }
+        alarmScheduler.setTimerIsolationState(
+            activeAutoTagId = canonicalKeep,
+            isolateOtherTags = true,
+            allowedTagAliases = aliasesForTag(canonicalKeep, customTags)
+        )
 
         val (kept, removed) = ScheduledMultiTimerPlanner.stripOtherTagsScheduledRuns(
             activeTimers = _activeTimers.value,
@@ -797,8 +859,12 @@ class ChronoViewModel(
             stopAndCancelTimerRuns(removed)
             _activeTimers.value = kept
         }
+        val activeRinging = ringingAlert.value
+        if (activeRinging != null && kept.none { ScheduledMultiTimerPlanner.alertIdFor(it) == activeRinging.alertId }) {
+            alarmScheduler.stopRinging()
+        }
 
-        // Cancel schedule-linked alarms & early alerts from all other tags immediately
+        // Cancel schedule-linked alarms, early alerts & stale OS timers from all other tags immediately
         alarmScheduler.syncAllAlarms(
             alarms = currentAlarms(),
             allowedTagId = canonicalKeep,
@@ -812,13 +878,14 @@ class ChronoViewModel(
             }
         }
         alarmScheduler.syncEarlyAlerts(scopedEarlySchedules, preferencesState.value.earlyAlertEnabled)
+        alarmScheduler.clearStatusNotificationCache()
         syncOsTimerCompletionAlarms(nowMillis)
 
         val keepName = BuiltInTags.displayName(canonicalKeep, customTags)
         val notice = if (removed.isNotEmpty()) {
-            "Turned off ${removed.size} other-tag scheduled timer(s) & muted other tags — only $keepName stays active"
+            "Stopped ${removed.size} other-tag timer(s) & all background alerts — ONLY $keepName is active"
         } else {
-            "All other tags' scheduled timers & alerts are OFF — only $keepName stays active"
+            "Stopped all other tags (timers, alarms & background alerts) — ONLY $keepName is active"
         }
         postNotice(notice)
     }
@@ -840,7 +907,11 @@ class ChronoViewModel(
             val minStart = (nowSeconds - ScheduledMultiTimerPlanner.AUTO_START_GRACE_SECONDS).coerceAtLeast(0L)
             _autoStartTagId.value = canonicalTarget
             _autoStartMinStartSeconds.value = minStart
-            alarmScheduler.setTimerIsolationState(canonicalTarget, _isolateOtherTags.value)
+            alarmScheduler.setTimerIsolationState(
+                activeAutoTagId = canonicalTarget,
+                isolateOtherTags = _isolateOtherTags.value,
+                allowedTagAliases = aliasesForTag(canonicalTarget, customTags)
+            )
 
             // Stop & cancel scheduled timers from OTHER tags so nothing interferes with this tag
             var stoppedOtherCount = 0
@@ -866,6 +937,7 @@ class ChronoViewModel(
                 }
             }
 
+            alarmScheduler.clearStatusNotificationCache()
             syncScheduledTimersWithClock(nowMillis)
 
             val tagName = BuiltInTags.displayName(canonicalTarget, customTags)
@@ -914,7 +986,11 @@ class ChronoViewModel(
             if (shouldDisable) {
                 _autoStartTagId.value = null
                 _autoStartMinStartSeconds.value = null
-                alarmScheduler.setTimerIsolationState(null, _isolateOtherTags.value)
+                alarmScheduler.setTimerIsolationState(
+                    activeAutoTagId = null,
+                    isolateOtherTags = _isolateOtherTags.value,
+                    allowedTagAliases = emptySet()
+                )
             }
             // Stop and clear ALL scheduled/auto-started/waiting timers for the disabled tag so it truly turns OFF
             val (kept, removed) = ScheduledMultiTimerPlanner.stripTagScheduledRuns(
@@ -926,6 +1002,7 @@ class ChronoViewModel(
                 stopAndCancelTimerRuns(removed)
                 _activeTimers.value = kept
             }
+            alarmScheduler.clearStatusNotificationCache()
             syncOsTimerCompletionAlarms(nowMillis)
             if (shouldDisable || removed.isNotEmpty()) {
                 val tagName = stoppedTag?.let { BuiltInTags.displayName(it, customTags) } ?: "schedules"

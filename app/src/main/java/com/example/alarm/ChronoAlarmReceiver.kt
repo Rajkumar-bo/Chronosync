@@ -42,7 +42,7 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 val timerId = intent.getStringExtra(EXTRA_ALARM_ID) ?: "timer_default"
                 val label = intent.getStringExtra(EXTRA_LABEL) ?: "Timer"
                 val tagId = intent.getStringExtra(EXTRA_TAG_ID).orEmpty()
-                if (shouldSuppressForOtherTag(context, tagId)) {
+                if (shouldSuppressTimerBroadcast(context, timerId, tagId)) {
                     return
                 }
                 val notificationId = timerNotificationId(timerId)
@@ -66,6 +66,10 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 val label = intent.getStringExtra(EXTRA_LABEL) ?: "Scheduled Event"
                 val eventTimeText = intent.getStringExtra(EXTRA_EVENT_TIME) ?: ""
                 val isSnoozed = intent.getBooleanExtra(EXTRA_IS_SNOOZED, false)
+                val tagId = intent.getStringExtra(EXTRA_TAG_ID).orEmpty()
+                if (!isSnoozed && shouldSuppressEarlyAlertBroadcast(context, scheduleId, tagId)) {
+                    return
+                }
                 postEarlyAlertNotification(
                     context = context,
                     scheduleId = scheduleId,
@@ -106,6 +110,10 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 val label = intent.getStringExtra(EXTRA_LABEL) ?: "Scheduled Alarm"
                 val alarmId = intent.getStringExtra(EXTRA_ALARM_ID) ?: "default"
                 val isTimer = intent.getBooleanExtra(EXTRA_IS_TIMER, false)
+                val tagId = intent.getStringExtra(EXTRA_TAG_ID).orEmpty()
+                if (shouldSuppressForOtherTag(context, tagId)) {
+                    return
+                }
                 val notificationId = if (isTimer) timerNotificationId(alarmId) else alarmId.hashCode()
                 TimerAlertController.startRinging(
                     context = context,
@@ -146,13 +154,50 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
 
         const val DEFAULT_SNOOZE_MINUTES = 5
 
+        private fun normalizeTagAlias(raw: String): String =
+            raw.trim().lowercase().replace(Regex("[^a-z0-9]"), "")
+
         private fun shouldSuppressForOtherTag(context: Context, broadcastTagId: String): Boolean {
             if (broadcastTagId.isBlank()) return false
             val prefs = context.getSharedPreferences("chronosync_early_alert_ids", Context.MODE_PRIVATE)
             val isolate = prefs.getBoolean("isolate_other_tags_enabled", true)
             val activeAutoTag = prefs.getString("active_auto_start_tag_id", "").orEmpty()
             if (!isolate || activeAutoTag.isBlank()) return false
-            return !broadcastTagId.equals(activeAutoTag, ignoreCase = true)
+            val normBroadcast = normalizeTagAlias(broadcastTagId)
+            if (broadcastTagId.equals(activeAutoTag, ignoreCase = true) ||
+                (normBroadcast.isNotEmpty() && normBroadcast == normalizeTagAlias(activeAutoTag))
+            ) {
+                return false
+            }
+            val aliases = prefs.getStringSet("active_auto_start_tag_aliases", emptySet()).orEmpty()
+            val matchesAlias = aliases.any { alias ->
+                broadcastTagId.equals(alias, ignoreCase = true) ||
+                    (normBroadcast.isNotEmpty() && normBroadcast == normalizeTagAlias(alias))
+            }
+            return !matchesAlias
+        }
+
+        private fun shouldSuppressTimerBroadcast(
+            context: Context,
+            timerId: String,
+            broadcastTagId: String
+        ): Boolean {
+            if (shouldSuppressForOtherTag(context, broadcastTagId)) return true
+            val prefs = context.getSharedPreferences("chronosync_early_alert_ids", Context.MODE_PRIVATE)
+            val trackedTimers = prefs.getStringSet("tracked_timer_ids", emptySet()).orEmpty()
+            // Any timer broadcast whose ID is not in the currently active tracked set is a cancelled/stale zombie alarm
+            return timerId.isNotBlank() && timerId !in trackedTimers
+        }
+
+        private fun shouldSuppressEarlyAlertBroadcast(
+            context: Context,
+            scheduleId: String,
+            broadcastTagId: String
+        ): Boolean {
+            if (shouldSuppressForOtherTag(context, broadcastTagId)) return true
+            val prefs = context.getSharedPreferences("chronosync_early_alert_ids", Context.MODE_PRIVATE)
+            val trackedEarlyIds = prefs.getStringSet("tracked_schedule_ids", emptySet()).orEmpty()
+            return scheduleId.isNotBlank() && scheduleId !in trackedEarlyIds
         }
 
         fun earlyAlertNotificationId(scheduleId: String): Int =
