@@ -329,6 +329,54 @@ object ScheduledMultiTimerPlanner {
      * e.g. 09:15 AM), any schedule whose start time is earlier than [minStartSecondsOfDay] (e.g. 08:00
      * and 09:00) is skipped so auto-start begins cleanly from the next upcoming schedule (e.g. 10:00).
      */
+    fun isScheduledTimerRun(run: ActiveTimerRun): Boolean =
+        run.scheduleId.isNotBlank() || run.waitingForSchedule || run.autoStarted
+
+    /**
+     * Separates [activeTimers] into (kept, removed) by removing every scheduled timer run
+     * (running, paused, waiting, or finished) belonging to any tag OTHER than [keepTagId].
+     */
+    fun stripOtherTagsScheduledRuns(
+        activeTimers: List<ActiveTimerRun>,
+        keepTagId: String,
+        customTags: List<CustomTag> = emptyList()
+    ): Pair<List<ActiveTimerRun>, List<ActiveTimerRun>> {
+        val kept = mutableListOf<ActiveTimerRun>()
+        val removed = mutableListOf<ActiveTimerRun>()
+        activeTimers.forEach { run ->
+            val belongsToKeepTag = run.tagId.isNotBlank() && matchesTag(run.tagId, keepTagId, customTags)
+            if (isScheduledTimerRun(run) && !belongsToKeepTag) {
+                removed.add(run)
+            } else {
+                kept.add(run)
+            }
+        }
+        return kept to removed
+    }
+
+    /**
+     * Separates [activeTimers] into (kept, removed) by stopping & clearing all scheduled/waiting/auto-started
+     * runs for [targetTagId] (or all scheduled runs when [targetTagId] is null/blank).
+     */
+    fun stripTagScheduledRuns(
+        activeTimers: List<ActiveTimerRun>,
+        targetTagId: String?,
+        customTags: List<CustomTag> = emptyList()
+    ): Pair<List<ActiveTimerRun>, List<ActiveTimerRun>> {
+        val kept = mutableListOf<ActiveTimerRun>()
+        val removed = mutableListOf<ActiveTimerRun>()
+        activeTimers.forEach { run ->
+            val matchesTarget = targetTagId.isNullOrBlank() ||
+                (run.tagId.isNotBlank() && matchesTag(run.tagId, targetTagId, customTags))
+            if (isScheduledTimerRun(run) && matchesTarget) {
+                removed.add(run)
+            } else {
+                kept.add(run)
+            }
+        }
+        return kept to removed
+    }
+
     fun evaluateAutoTriggers(
         timeline: List<ScheduledTimerEntry>,
         activeTimers: List<ActiveTimerRun>,
@@ -339,15 +387,22 @@ object ScheduledMultiTimerPlanner {
         nowEpochMillis: Long,
         todayKey: String,
         minStartSecondsOfDay: Long? = null,
+        isolatedTagId: String? = null,
+        customTags: List<CustomTag> = emptyList(),
         runIdGenerator: () -> String = { UUID.randomUUID().toString() }
     ): AutoTriggerPlan {
         val timelineByScheduleId = timeline.associateBy { it.scheduleId }
         val newlyStarted = mutableListOf<ActiveTimerRun>()
         val newlyTriggered = mutableSetOf<String>()
 
-        // Step 1: Sync and promote any waitingForSchedule runs whose start time has arrived.
+        // Step 1: Sync and promote any waitingForSchedule runs whose start time has arrived
+        // (strictly respecting isolatedTagId so other tags NEVER promote while focused on one tag).
         val updatedExisting = activeTimers.map { run ->
             if (!run.waitingForSchedule || run.finished) {
+                run
+            } else if (!isolatedTagId.isNullOrBlank() &&
+                !(run.tagId.isNotBlank() && matchesTag(run.tagId, isolatedTagId, customTags))
+            ) {
                 run
             } else {
                 val syncedEntry = run.scheduleId.takeIf { it.isNotBlank() }?.let { timelineByScheduleId[it] }
@@ -722,12 +777,13 @@ object ScheduledMultiTimerPlanner {
     data class PlannedOsTimerAlarm(
         val alertId: String,
         val label: String,
-        val triggerAtMillis: Long
+        val triggerAtMillis: Long,
+        val tagId: String = ""
     )
 
     /**
      * Computes exact wall-clock OS AlarmManager triggers for:
-     * 1. Every currently running timer (manual or schedule-linked), and
+     * 1. Every currently running timer (manual or allowed schedule-linked), and
      * 2. Today's upcoming schedule-linked timers for the single active auto-start tag
      *    (skipping any slots earlier than minStartSecondsOfDay, paused, or dismissed),
      *    so a 30-minute timer still rings and vibrates right on time even if the screen is off.
@@ -740,13 +796,20 @@ object ScheduledMultiTimerPlanner {
         nowSecondsOfDay: Long,
         nowEpochMillis: Long,
         todayKey: String,
-        minStartSecondsOfDay: Long? = null
+        minStartSecondsOfDay: Long? = null,
+        isolatedTagId: String? = null,
+        customTags: List<CustomTag> = emptyList()
     ): List<PlannedOsTimerAlarm> {
         val plannedById = linkedMapOf<String, PlannedOsTimerAlarm>()
 
-        // 1. All currently running timers
+        // 1. All currently running timers (respecting isolatedTagId for scheduled runs)
         activeTimers.forEach { run ->
             if (run.running && !run.finished && !run.waitingForSchedule) {
+                val blockedByIsolation = !isolatedTagId.isNullOrBlank() &&
+                    isScheduledTimerRun(run) &&
+                    !(run.tagId.isNotBlank() && matchesTag(run.tagId, isolatedTagId, customTags))
+                if (blockedByIsolation) return@forEach
+
                 val endMillis = run.targetEndEpochMillis
                     ?: (nowEpochMillis + run.remainingSeconds.coerceAtLeast(1L) * 1000L)
                 if (endMillis > nowEpochMillis) {
@@ -754,7 +817,8 @@ object ScheduledMultiTimerPlanner {
                     plannedById[id] = PlannedOsTimerAlarm(
                         alertId = id,
                         label = run.label,
-                        triggerAtMillis = endMillis
+                        triggerAtMillis = endMillis,
+                        tagId = if (isScheduledTimerRun(run)) run.tagId else ""
                     )
                 }
             }
@@ -763,6 +827,9 @@ object ScheduledMultiTimerPlanner {
         // 2. Upcoming/waiting schedule-linked timers today for the active auto-start tag ONLY
         if (autoStartEnabled) {
             timeline.forEach { entry ->
+                if (!isolatedTagId.isNullOrBlank() && !matchesTag(entry.tagId, isolatedTagId, customTags)) {
+                    return@forEach
+                }
                 if (minStartSecondsOfDay != null && entry.startSecondsOfDay < minStartSecondsOfDay) {
                     return@forEach
                 }
@@ -783,16 +850,21 @@ object ScheduledMultiTimerPlanner {
                         PlannedOsTimerAlarm(
                             alertId = entry.scheduleId,
                             label = entry.label,
-                            triggerAtMillis = endMillis
+                            triggerAtMillis = endMillis,
+                            tagId = entry.tagId
                         )
                     )
                 }
             }
         }
 
-        // 3. Also cover explicitly armed waitingForSchedule cards even if auto-start is toggled off
+        // 3. Also cover explicitly armed waitingForSchedule cards (respecting isolatedTagId)
         activeTimers.forEach { run ->
             if (run.waitingForSchedule && !run.finished && run.scheduledTimeMinutes != null) {
+                val blockedByIsolation = !isolatedTagId.isNullOrBlank() &&
+                    !(run.tagId.isNotBlank() && matchesTag(run.tagId, isolatedTagId, customTags))
+                if (blockedByIsolation) return@forEach
+
                 val endSec = run.scheduledTimeMinutes.coerceIn(0L, 1439L) * 60L + run.totalSeconds.coerceAtLeast(1L)
                 val secondsUntilEnd = endSec - nowSecondsOfDay
                 if (secondsUntilEnd > 0L) {
@@ -802,7 +874,8 @@ object ScheduledMultiTimerPlanner {
                         PlannedOsTimerAlarm(
                             alertId = id,
                             label = run.label,
-                            triggerAtMillis = nowEpochMillis + secondsUntilEnd * 1000L
+                            triggerAtMillis = nowEpochMillis + secondsUntilEnd * 1000L,
+                            tagId = run.tagId
                         )
                     )
                 }

@@ -292,6 +292,7 @@ private fun AuthenticatedChronoWorkspace(
     val tagSuggestionState by viewModel.tagSuggestionState.collectAsStateWithLifecycle()
     val activeTimers by viewModel.activeTimers.collectAsStateWithLifecycle()
     val autoStartTagId by viewModel.autoStartTagId.collectAsStateWithLifecycle()
+    val isolateOtherTags by viewModel.isolateOtherTags.collectAsStateWithLifecycle()
     val autoStartMinStartSeconds by viewModel.autoStartMinStartSeconds.collectAsStateWithLifecycle()
     val selectedTimerTagId by viewModel.selectedTimerTagId.collectAsStateWithLifecycle()
     val clockSecondsOfDay by viewModel.clockSecondsOfDay.collectAsStateWithLifecycle()
@@ -824,6 +825,7 @@ private fun AuthenticatedChronoWorkspace(
                                 onSelectTimerTag = viewModel::selectTimerTag,
                                 activeTimers = activeTimers,
                                 autoStartTagId = autoStartTagId,
+                                isolateOtherTags = isolateOtherTags,
                                 autoStartMinStartSeconds = autoStartMinStartSeconds,
                                 nowSecondsOfDay = clockSecondsOfDay,
                                 ringingAlert = ringingAlert,
@@ -862,6 +864,8 @@ private fun AuthenticatedChronoWorkspace(
                                 onStopRinging = viewModel::stopRingingAlert,
                                 onTestTimerRing = viewModel::testTimerRing,
                                 onSetAutoStartForTag = viewModel::setAutoStartForTag,
+                                onToggleIsolateOtherTags = viewModel::setIsolateOtherTags,
+                                onTurnOffOtherTagsScheduledTimers = { viewModel.turnOffOtherTagsScheduledTimers() },
                                 onToggleEarlyAlert = { enabled ->
                                     viewModel.updateAutomationSettings(earlyAlertEnabled = enabled)
                                 },

@@ -107,6 +107,7 @@ fun ClockScreen(
     onSelectTimerTag: (String?) -> Unit,
     activeTimers: List<ActiveTimerRun>,
     autoStartTagId: String?,
+    isolateOtherTags: Boolean,
     autoStartMinStartSeconds: Long?,
     nowSecondsOfDay: Long,
     ringingAlert: RingingAlertState?,
@@ -136,6 +137,8 @@ fun ClockScreen(
     onStopRinging: () -> Unit,
     onTestTimerRing: () -> Unit,
     onSetAutoStartForTag: (tagId: String?, enabled: Boolean) -> Unit,
+    onToggleIsolateOtherTags: (Boolean) -> Unit,
+    onTurnOffOtherTagsScheduledTimers: () -> Unit,
     onToggleEarlyAlert: (Boolean) -> Unit,
     onTestEarlyAlert: () -> Unit,
     darkTheme: Boolean,
@@ -329,6 +332,7 @@ fun ClockScreen(
                 onSelectTimerTag = onSelectTimerTag,
                 activeTimers = activeTimers,
                 autoStartTagId = autoStartTagId,
+                isolateOtherTags = isolateOtherTags,
                 autoStartMinStartSeconds = autoStartMinStartSeconds,
                 nowSecondsOfDay = nowSecondsOfDay,
                 ringingAlert = ringingAlert,
@@ -347,7 +351,9 @@ fun ClockScreen(
                 onDismissActiveTimer = onDismissActiveTimer,
                 onStopRinging = onStopRinging,
                 onTestTimerRing = onTestTimerRing,
-                onSetAutoStartForTag = onSetAutoStartForTag
+                onSetAutoStartForTag = onSetAutoStartForTag,
+                onToggleIsolateOtherTags = onToggleIsolateOtherTags,
+                onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers
             )
         }
     }
@@ -807,6 +813,7 @@ private fun TimersTabContent(
     onSelectTimerTag: (String?) -> Unit,
     activeTimers: List<ActiveTimerRun>,
     autoStartTagId: String?,
+    isolateOtherTags: Boolean,
     autoStartMinStartSeconds: Long?,
     nowSecondsOfDay: Long,
     ringingAlert: RingingAlertState?,
@@ -825,7 +832,9 @@ private fun TimersTabContent(
     onDismissActiveTimer: (String) -> Unit,
     onStopRinging: () -> Unit,
     onTestTimerRing: () -> Unit,
-    onSetAutoStartForTag: (tagId: String?, enabled: Boolean) -> Unit
+    onSetAutoStartForTag: (tagId: String?, enabled: Boolean) -> Unit,
+    onToggleIsolateOtherTags: (Boolean) -> Unit,
+    onTurnOffOtherTagsScheduledTimers: () -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
     val timers = (timersState as? UiState.Success)?.data.orEmpty()
@@ -1001,7 +1010,7 @@ private fun TimersTabContent(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1011,12 +1020,31 @@ private fun TimersTabContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = "Switch",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = accentColor,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    haptics.heavyAction()
+                                    onTurnOffOtherTagsScheduledTimers()
+                                },
+                                modifier = Modifier.testTag("banner_off_other_tags_button")
+                            ) {
+                                Text(
+                                    text = "Turn Off",
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Text(
+                                text = "Switch",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = accentColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -1355,6 +1383,79 @@ private fun TimersTabContent(
                                 modifier = Modifier.testTag("turn_off_active_auto_start_button")
                             ) {
                                 Text("Turn Off", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+
+                    if (selectedTimerTagId != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Off Other Tags' Timers & Alerts",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = if (isolateOtherTags) {
+                                                "Blocks & stops all other tags' scheduled timers, schedule alarms, and early alerts while $selectedTagName Auto-Start is ON."
+                                            } else {
+                                                "Other tags' scheduled timers & alerts can run alongside $selectedTagName."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = isolateOtherTags,
+                                        onCheckedChange = { enabled ->
+                                            haptics.toggle(enabled)
+                                            onToggleIsolateOtherTags(enabled)
+                                        },
+                                        modifier = Modifier.testTag("isolate_other_tags_switch"),
+                                        colors = SwitchDefaults.colors(
+                                            checkedTrackColor = accentColor,
+                                            checkedThumbColor = NamedColorPalette.onColorFor(accentColor)
+                                        )
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.heavyAction()
+                                        onTurnOffOtherTagsScheduledTimers()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("off_other_tags_timers_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.NotificationsOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Off All Other Tags' Scheduled Timers Now",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }

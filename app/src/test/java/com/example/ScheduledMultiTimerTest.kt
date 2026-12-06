@@ -860,4 +860,156 @@ class ScheduledMultiTimerTest {
         assertEquals(listOf("sched_800"), batch.skippedScheduleIds)
         assertEquals(listOf("sched_1000"), batch.armedUpcomingRuns.map { it.scheduleId })
     }
+
+    @Test
+    fun isolatesActiveAutoStartTagAndTurnsOffOtherTagsScheduledTimers() {
+        val dsputTag = CustomTag(id = "tag_dsput", name = "DSPUT")
+        val customTags = listOf(dsputTag)
+
+        val dsputRunning = ActiveTimerRun(
+            runId = "run_dsput",
+            timerId = "t_dsput",
+            label = "DSPUT Revision",
+            totalSeconds = 1800L,
+            remainingSeconds = 1200L,
+            running = true,
+            finished = false,
+            scheduleId = "sched_dsput_1",
+            tagId = dsputTag.id,
+            scheduledTimeMinutes = 10L * 60L,
+            waitingForSchedule = false,
+            autoStarted = true,
+            targetEndEpochMillis = baseEpochMillis + 1_200_000L
+        )
+        val collegeRunning = ActiveTimerRun(
+            runId = "run_college_active",
+            timerId = "t_college_1",
+            label = "College Lecture",
+            totalSeconds = 1800L,
+            remainingSeconds = 900L,
+            running = true,
+            finished = false,
+            scheduleId = "sched_college_1",
+            tagId = BuiltInTags.COLLEGE,
+            scheduledTimeMinutes = 10L * 60L,
+            waitingForSchedule = false,
+            autoStarted = true,
+            targetEndEpochMillis = baseEpochMillis + 900_000L
+        )
+        val vacationWaiting = ActiveTimerRun(
+            runId = "run_vacation_wait",
+            timerId = "t_vacation_1",
+            label = "Vacation Walk",
+            totalSeconds = 1200L,
+            remainingSeconds = 1200L,
+            running = false,
+            finished = false,
+            scheduleId = "sched_vacation_1",
+            tagId = BuiltInTags.VACATION,
+            scheduledTimeMinutes = 10L * 60L,
+            waitingForSchedule = true,
+            autoStarted = false
+        )
+        val manualTimer = ActiveTimerRun(
+            runId = "run_manual",
+            timerId = "t_manual",
+            label = "Tea Break",
+            totalSeconds = 300L,
+            remainingSeconds = 240L,
+            running = true,
+            finished = false,
+            scheduleId = "",
+            tagId = BuiltInTags.COLLEGE,
+            waitingForSchedule = false,
+            autoStarted = false,
+            targetEndEpochMillis = baseEpochMillis + 240_000L
+        )
+        val mixedRuns = listOf(dsputRunning, collegeRunning, vacationWaiting, manualTimer)
+
+        // 1. stripOtherTagsScheduledRuns removes College & Vacation scheduled timers while preserving DSPUT & manual timer
+        val (keptForDsput, removedOtherTags) = ScheduledMultiTimerPlanner.stripOtherTagsScheduledRuns(
+            activeTimers = mixedRuns,
+            keepTagId = dsputTag.id,
+            customTags = customTags
+        )
+        assertEquals(listOf("run_dsput", "run_manual"), keptForDsput.map { it.runId })
+        assertEquals(listOf("run_college_active", "run_vacation_wait"), removedOtherTags.map { it.runId })
+
+        // 2. stripTagScheduledRuns stops running/auto-started scheduled timers when Auto-Start is turned OFF for College
+        val (keptAfterCollegeOff, removedCollege) = ScheduledMultiTimerPlanner.stripTagScheduledRuns(
+            activeTimers = mixedRuns,
+            targetTagId = BuiltInTags.COLLEGE,
+            customTags = customTags
+        )
+        assertEquals(listOf("run_college_active"), removedCollege.map { it.runId })
+        assertTrue(keptAfterCollegeOff.any { it.runId == "run_manual" })
+        assertTrue(keptAfterCollegeOff.any { it.runId == "run_dsput" })
+
+        // 3. evaluateAutoTriggers with isolatedTagId refuses to promote other tags' waitingForSchedule runs
+        val dsputWaiting = ActiveTimerRun(
+            runId = "run_dsput_wait",
+            timerId = "t_dsput_2",
+            label = "DSPUT Practice",
+            totalSeconds = 1800L,
+            remainingSeconds = 1800L,
+            running = false,
+            finished = false,
+            scheduleId = "sched_dsput_2",
+            tagId = "DSPUT", // alias matched canonically
+            scheduledTimeMinutes = 10L * 60L,
+            waitingForSchedule = true
+        )
+        val isolatedPlan = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
+            timeline = emptyList(),
+            activeTimers = listOf(vacationWaiting, dsputWaiting),
+            triggeredSlotKeys = emptySet(),
+            dismissedSlotKeys = emptySet(),
+            autoStartUnqueuedEntries = false,
+            nowSecondsOfDay = 10L * 3600L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            isolatedTagId = dsputTag.id,
+            customTags = customTags
+        )
+        assertEquals(listOf("run_dsput_wait"), isolatedPlan.newlyStartedRuns.map { it.runId })
+        val vacationAfter = isolatedPlan.updatedActiveTimers.first { it.runId == "run_vacation_wait" }
+        assertTrue(vacationAfter.waitingForSchedule && !vacationAfter.running)
+
+        // 4. computeOsTimerAlarms with isolatedTagId excludes College & Vacation scheduled alarms and tags DSPUT's alarm
+        val dsputSchedule = ScheduleItem(
+            id = "sched_dsput_upcoming",
+            title = "DSPUT Mock Test",
+            tagId = dsputTag.id,
+            timeMinutes = 11L * 60L,
+            durationMinutes = 30L,
+            enabled = true
+        )
+        val dsputTimeline = ScheduledMultiTimerPlanner.buildScheduledTimeline(
+            timers = emptyList(),
+            schedules = listOf(dsputSchedule),
+            includeUnlinkedSchedules = true,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            tagFilter = dsputTag.id,
+            customTags = customTags
+        )
+        val osAlarms = ScheduledMultiTimerPlanner.computeOsTimerAlarms(
+            activeTimers = mixedRuns,
+            timeline = dsputTimeline,
+            autoStartEnabled = true,
+            dismissedSlotKeys = emptySet(),
+            nowSecondsOfDay = 10L * 3600L,
+            nowEpochMillis = baseEpochMillis,
+            todayKey = today,
+            isolatedTagId = dsputTag.id,
+            customTags = customTags
+        )
+        assertEquals(
+            listOf("sched_dsput_1", "run_manual", "sched_dsput_upcoming"),
+            osAlarms.map { it.alertId }
+        )
+        assertEquals(dsputTag.id, osAlarms.first { it.alertId == "sched_dsput_1" }.tagId)
+        assertEquals(dsputTag.id, osAlarms.first { it.alertId == "sched_dsput_upcoming" }.tagId)
+        assertEquals("", osAlarms.first { it.alertId == "run_manual" }.tagId)
+    }
 }

@@ -17,6 +17,9 @@ import java.util.Calendar
 private const val TAG = "AlarmScheduler"
 private const val PREFS_EARLY_ALERTS = "chronosync_early_alert_ids"
 private const val KEY_TRACKED_IDS = "tracked_schedule_ids"
+private const val KEY_TRACKED_TIMER_IDS = "tracked_timer_ids"
+private const val KEY_ACTIVE_AUTO_TAG = "active_auto_start_tag_id"
+private const val KEY_ISOLATE_OTHER_TAGS = "isolate_other_tags_enabled"
 private const val EARLY_ALERT_LEAD_MINUTES = 10L
 
 class AlarmScheduler(private val context: Context) {
@@ -70,11 +73,34 @@ class AlarmScheduler(private val context: Context) {
         manager.cancel(pendingIntent)
     }
 
-    fun syncAllAlarms(alarms: List<AlarmItem>) {
+    fun syncAllAlarms(
+        alarms: List<AlarmItem>,
+        allowedTagId: String? = null,
+        matchesTag: (alarmTagId: String, targetTagId: String) -> Boolean = { a, b -> a.equals(b, ignoreCase = true) }
+    ) {
+        val activeAlarmsForStatus = mutableListOf<AlarmItem>()
         alarms.forEach { alarm ->
-            if (alarm.enabled) scheduleAlarm(alarm) else cancelAlarm(alarm.id)
+            val allowedByTag = allowedTagId.isNullOrBlank() ||
+                alarm.tagId.isBlank() ||
+                matchesTag(alarm.tagId, allowedTagId)
+            if (alarm.enabled && allowedByTag) {
+                scheduleAlarm(alarm)
+                activeAlarmsForStatus.add(alarm)
+            } else {
+                cancelAlarm(alarm.id)
+            }
         }
-        updateActiveAlarmStatusNotification(alarms)
+        updateActiveAlarmStatusNotification(activeAlarmsForStatus)
+    }
+
+    fun getIsolateOtherTagsPreference(): Boolean =
+        trackingPrefs.getBoolean(KEY_ISOLATE_OTHER_TAGS, true)
+
+    fun setTimerIsolationState(activeAutoTagId: String?, isolateOtherTags: Boolean) {
+        trackingPrefs.edit()
+            .putString(KEY_ACTIVE_AUTO_TAG, activeAutoTagId.orEmpty())
+            .putBoolean(KEY_ISOLATE_OTHER_TAGS, isolateOtherTags)
+            .apply()
     }
 
     fun clearStatusNotificationCache() {
@@ -226,18 +252,54 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
-    fun scheduleTimerCompletion(timerRunId: String, label: String, triggerAtMillis: Long) {
+    fun scheduleTimerCompletion(
+        timerRunId: String,
+        label: String,
+        triggerAtMillis: Long,
+        tagId: String = ""
+    ) {
         if (timerRunId.isBlank() || triggerAtMillis <= System.currentTimeMillis()) return
         val manager = alarmManager ?: return
-        val pendingIntent = buildTimerFinishedPendingIntent(timerRunId, label)
+        val pendingIntent = buildTimerFinishedPendingIntent(timerRunId, label, tagId)
         scheduleAlarmClockOrExact(manager, triggerAtMillis, pendingIntent, "timer $timerRunId")
+        val updated = trackingPrefs.getStringSet(KEY_TRACKED_TIMER_IDS, emptySet()).orEmpty().toMutableSet()
+        if (updated.add(timerRunId)) {
+            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, updated).apply()
+        }
     }
 
     fun cancelTimerCompletion(timerRunId: String) {
         if (timerRunId.isBlank()) return
         val manager = alarmManager ?: return
-        val pendingIntent = buildTimerFinishedPendingIntent(timerRunId, "")
+        val pendingIntent = buildTimerFinishedPendingIntent(timerRunId, "", "")
         manager.cancel(pendingIntent)
+        val updated = trackingPrefs.getStringSet(KEY_TRACKED_TIMER_IDS, emptySet()).orEmpty().toMutableSet()
+        if (updated.remove(timerRunId)) {
+            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, updated).apply()
+        }
+    }
+
+    /**
+     * Cancels every persisted OS timer alarm AND any schedule-ID timer alarm that is NOT
+     * in [activeTimerAlertIds], preventing leftover background alarms from earlier sessions
+     * or other tags from ever ringing.
+     */
+    fun cancelStaleTimerCompletions(
+        activeTimerAlertIds: Set<String>,
+        allKnownScheduleIds: Collection<String>
+    ) {
+        val manager = alarmManager ?: return
+        val persisted = trackingPrefs.getStringSet(KEY_TRACKED_TIMER_IDS, emptySet()).orEmpty()
+        val toCancel = (persisted + allKnownScheduleIds.filter { it.isNotBlank() }) - activeTimerAlertIds
+        toCancel.forEach { staleId ->
+            if (staleId.isNotBlank()) {
+                manager.cancel(buildTimerFinishedPendingIntent(staleId, "", ""))
+            }
+        }
+        val nextTracked = activeTimerAlertIds.filter { it.isNotBlank() }.toSet()
+        if (nextTracked != persisted) {
+            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, nextTracked).apply()
+        }
     }
 
     fun notifyTimerCompleted(timerId: String, label: String) {
@@ -388,12 +450,17 @@ class AlarmScheduler(private val context: Context) {
         )
     }
 
-    private fun buildTimerFinishedPendingIntent(timerRunId: String, label: String): PendingIntent {
+    private fun buildTimerFinishedPendingIntent(
+        timerRunId: String,
+        label: String,
+        tagId: String = ""
+    ): PendingIntent {
         val intent = Intent(context, ChronoAlarmReceiver::class.java).apply {
             action = ChronoAlarmReceiver.ACTION_TIMER_FINISHED
             putExtra(ChronoAlarmReceiver.EXTRA_ALARM_ID, timerRunId)
             putExtra(ChronoAlarmReceiver.EXTRA_LABEL, label)
             putExtra(ChronoAlarmReceiver.EXTRA_IS_TIMER, true)
+            putExtra(ChronoAlarmReceiver.EXTRA_TAG_ID, tagId)
         }
         return PendingIntent.getBroadcast(
             context,

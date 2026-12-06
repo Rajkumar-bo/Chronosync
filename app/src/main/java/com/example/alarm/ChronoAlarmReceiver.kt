@@ -41,6 +41,10 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
             ACTION_TIMER_FINISHED -> {
                 val timerId = intent.getStringExtra(EXTRA_ALARM_ID) ?: "timer_default"
                 val label = intent.getStringExtra(EXTRA_LABEL) ?: "Timer"
+                val tagId = intent.getStringExtra(EXTRA_TAG_ID).orEmpty()
+                if (shouldSuppressForOtherTag(context, tagId)) {
+                    return
+                }
                 val notificationId = timerNotificationId(timerId)
                 TimerAlertController.startRinging(
                     context = context,
@@ -138,8 +142,18 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
         const val EXTRA_EVENT_TIME = "extra_event_time"
         const val EXTRA_IS_SNOOZED = "extra_is_snoozed"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
+        const val EXTRA_TAG_ID = "extra_tag_id"
 
         const val DEFAULT_SNOOZE_MINUTES = 5
+
+        private fun shouldSuppressForOtherTag(context: Context, broadcastTagId: String): Boolean {
+            if (broadcastTagId.isBlank()) return false
+            val prefs = context.getSharedPreferences("chronosync_early_alert_ids", Context.MODE_PRIVATE)
+            val isolate = prefs.getBoolean("isolate_other_tags_enabled", true)
+            val activeAutoTag = prefs.getString("active_auto_start_tag_id", "").orEmpty()
+            if (!isolate || activeAutoTag.isBlank()) return false
+            return !broadcastTagId.equals(activeAutoTag, ignoreCase = true)
+        }
 
         fun earlyAlertNotificationId(scheduleId: String): Int =
             ("early_alert_$scheduleId").hashCode()
