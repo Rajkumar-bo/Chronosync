@@ -250,9 +250,13 @@ class ChronoViewModel(
     private fun stopAndCancelTimerRuns(runs: List<ActiveTimerRun>) {
         runs.forEach { run ->
             val alertId = ScheduledMultiTimerPlanner.alertIdFor(run)
+            val startAlertId = ScheduledMultiTimerPlanner.startAlertIdFor(alertId)
             alarmScheduler.stopRingingForTimer(alertId)
+            alarmScheduler.stopRingingForTimer(startAlertId)
             alarmScheduler.cancelTimerCompletion(alertId)
+            alarmScheduler.cancelTimerCompletion(startAlertId)
             scheduledOsTimerEndpoints.remove(alertId)
+            scheduledOsTimerEndpoints.remove(startAlertId)
         }
     }
 
@@ -860,7 +864,12 @@ class ChronoViewModel(
             _activeTimers.value = kept
         }
         val activeRinging = ringingAlert.value
-        if (activeRinging != null && kept.none { ScheduledMultiTimerPlanner.alertIdFor(it) == activeRinging.alertId }) {
+        if (activeRinging != null && kept.none {
+                val alertId = ScheduledMultiTimerPlanner.alertIdFor(it)
+                alertId == activeRinging.alertId ||
+                    ScheduledMultiTimerPlanner.startAlertIdFor(alertId) == activeRinging.alertId
+            }
+        ) {
             alarmScheduler.stopRinging()
         }
 
@@ -1384,9 +1393,13 @@ class ChronoViewModel(
         val target = _activeTimers.value.firstOrNull { it.runId == runId }
         if (target != null) {
             val alertId = ScheduledMultiTimerPlanner.alertIdFor(target)
+            val startAlertId = ScheduledMultiTimerPlanner.startAlertIdFor(alertId)
             alarmScheduler.stopRingingForTimer(alertId)
+            alarmScheduler.stopRingingForTimer(startAlertId)
             alarmScheduler.cancelTimerCompletion(alertId)
+            alarmScheduler.cancelTimerCompletion(startAlertId)
             scheduledOsTimerEndpoints.remove(alertId)
+            scheduledOsTimerEndpoints.remove(startAlertId)
             if (target.slotKey.isNotBlank()) {
                 dismissedSlotKeys.add(target.slotKey)
             }
@@ -1504,16 +1517,26 @@ class ChronoViewModel(
             lastStaleTimerSweepSignature = sweepSignature
         }
 
-        // Schedule or update changed OS timer triggers (tolerance 1500ms to avoid redundant reschedules)
+        // Schedule or update changed OS timer start & completion triggers (tolerance 1500ms)
         planned.forEach { item ->
             val previousTrigger = scheduledOsTimerEndpoints[item.alertId]
             if (previousTrigger == null || kotlin.math.abs(previousTrigger - item.triggerAtMillis) > 1500L) {
-                alarmScheduler.scheduleTimerCompletion(
-                    timerRunId = item.alertId,
-                    label = item.label,
-                    triggerAtMillis = item.triggerAtMillis,
-                    tagId = item.tagId
-                )
+                if (item.isStartAlert) {
+                    alarmScheduler.scheduleTimerStart(
+                        timerAlertId = item.alertId,
+                        label = item.label,
+                        scheduledTimeText = item.scheduledTimeText,
+                        triggerAtMillis = item.triggerAtMillis,
+                        tagId = item.tagId
+                    )
+                } else {
+                    alarmScheduler.scheduleTimerCompletion(
+                        timerRunId = item.alertId,
+                        label = item.label,
+                        triggerAtMillis = item.triggerAtMillis,
+                        tagId = item.tagId
+                    )
+                }
                 scheduledOsTimerEndpoints[item.alertId] = item.triggerAtMillis
             }
         }
@@ -1633,12 +1656,26 @@ class ChronoViewModel(
 
         syncOsTimerCompletionAlarms(nowEpochMillis)
         if (plan.newlyStartedRuns.isNotEmpty()) {
+            val primary = plan.newlyStartedRuns.first()
+            val startSec = primary.scheduledTimeMinutes?.coerceIn(0L, 1439L)?.times(60L)
+            val withinStartGrace = startSec == null ||
+                (nowSeconds - startSec) in 0L..ScheduledMultiTimerPlanner.AUTO_START_GRACE_SECONDS
+            if (withinStartGrace) {
+                val baseAlertId = ScheduledMultiTimerPlanner.alertIdFor(primary)
+                val startAlertId = ScheduledMultiTimerPlanner.startAlertIdFor(baseAlertId)
+                val timeText = primary.scheduledTimeMinutes?.let { formatTime12h(it) }.orEmpty()
+                scheduledOsTimerEndpoints.remove(startAlertId)
+                alarmScheduler.notifyTimerStarted(
+                    timerAlertId = startAlertId,
+                    label = primary.label,
+                    scheduledTimeText = timeText
+                )
+            }
             val summary = if (plan.newlyStartedRuns.size == 1) {
-                val started = plan.newlyStartedRuns.first()
-                val timeLabel = started.scheduledTimeMinutes?.let { " (${formatTime12h(it)})" }.orEmpty()
-                "Auto-started scheduled timer: ${started.label}$timeLabel"
+                val timeLabel = primary.scheduledTimeMinutes?.let { " (${formatTime12h(it)})" }.orEmpty()
+                "Auto-started scheduled timer: ${primary.label}$timeLabel"
             } else {
-                val firstTime = plan.newlyStartedRuns.first().scheduledTimeMinutes?.let { formatTime12h(it) }
+                val firstTime = primary.scheduledTimeMinutes?.let { formatTime12h(it) }
                 "Auto-started ${plan.newlyStartedRuns.size} scheduled timers${firstTime?.let { " from $it" }.orEmpty()}"
             }
             postNotice(summary)

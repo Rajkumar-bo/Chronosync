@@ -28,7 +28,11 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_STOP_RINGING -> {
                 val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
-                TimerAlertController.stopRinging(context = context, cancelNotification = true)
+                TimerAlertController.stopRinging(
+                    context = context,
+                    cancelNotification = true,
+                    stopService = true
+                )
                 if (notificationId != 0) {
                     try {
                         NotificationManagerCompat.from(context).cancel(notificationId)
@@ -36,6 +40,32 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                         // Ignore
                     }
                 }
+            }
+
+            ACTION_TIMER_STARTED -> {
+                val timerId = intent.getStringExtra(EXTRA_ALARM_ID) ?: "timer_start_default"
+                val label = intent.getStringExtra(EXTRA_LABEL) ?: "Scheduled Timer"
+                val eventTimeText = intent.getStringExtra(EXTRA_EVENT_TIME).orEmpty()
+                val tagId = intent.getStringExtra(EXTRA_TAG_ID).orEmpty()
+                if (shouldSuppressTimerBroadcast(context, timerId, tagId)) {
+                    return
+                }
+                val notificationId = timerNotificationId(timerId)
+                val title = if (eventTimeText.isNotBlank()) {
+                    "Timer Started • $eventTimeText"
+                } else {
+                    "Timer Started"
+                }
+                TimerRingService.startAlert(
+                    context = context,
+                    alertId = timerId,
+                    label = label,
+                    notificationTitle = title,
+                    notificationBody = "$label started now",
+                    isTimer = true,
+                    notificationId = notificationId,
+                    autoSilenceMs = TimerAlertController.TIMER_START_AUTO_SILENCE_MS
+                )
             }
 
             ACTION_TIMER_FINISHED -> {
@@ -46,18 +76,15 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                     return
                 }
                 val notificationId = timerNotificationId(timerId)
-                TimerAlertController.startRinging(
+                TimerRingService.startAlert(
                     context = context,
                     alertId = timerId,
                     label = label,
+                    notificationTitle = "Timer Finished",
+                    notificationBody = "$label time is up!",
                     isTimer = true,
-                    notificationId = notificationId
-                )
-                postAlertNotification(
-                    context = context,
                     notificationId = notificationId,
-                    label = "$label time is up!",
-                    isTimer = true
+                    autoSilenceMs = TimerAlertController.DEFAULT_AUTO_SILENCE_MS
                 )
             }
 
@@ -115,14 +142,16 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                     return
                 }
                 val notificationId = if (isTimer) timerNotificationId(alarmId) else alarmId.hashCode()
-                TimerAlertController.startRinging(
+                TimerRingService.startAlert(
                     context = context,
                     alertId = alarmId,
                     label = label,
+                    notificationTitle = if (isTimer) "Timer Finished" else "ChronoSync Alarm",
+                    notificationBody = label,
                     isTimer = isTimer,
-                    notificationId = notificationId
+                    notificationId = notificationId,
+                    autoSilenceMs = TimerAlertController.DEFAULT_AUTO_SILENCE_MS
                 )
-                postAlertNotification(context, notificationId, label, isTimer)
             }
         }
     }
@@ -138,6 +167,7 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
         const val COLOR_ALARM_ACCENT = 0xFFF59E0B.toInt()
         const val COLOR_TIMER_ACCENT = 0xFF06B6D4.toInt()
 
+        const val ACTION_TIMER_STARTED = "com.example.alarm.ACTION_TIMER_STARTED"
         const val ACTION_TIMER_FINISHED = "com.example.alarm.ACTION_TIMER_FINISHED"
         const val ACTION_STOP_RINGING = "com.example.alarm.ACTION_STOP_RINGING"
         const val ACTION_EARLY_ALERT = "com.example.alarm.ACTION_EARLY_ALERT"
@@ -365,21 +395,15 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
             }
         }
 
-        fun postAlertNotification(
+        fun buildAlertNotification(
             context: Context,
             notificationId: Int,
-            label: String,
-            isTimer: Boolean
-        ) {
+            title: String,
+            body: String,
+            isTimer: Boolean,
+            ongoing: Boolean = false
+        ): Notification {
             ensureChannel(context)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                return
-            }
 
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -402,19 +426,19 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val title = if (isTimer) "Timer Finished" else "ChronoSync Alarm"
             val smallIcon = if (isTimer) R.drawable.ic_notif_timer else R.drawable.ic_notif_alarm
             val accentColor = if (isTimer) COLOR_TIMER_ACCENT else COLOR_ALARM_ACCENT
-            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(smallIcon)
                 .setColor(accentColor)
                 .setContentTitle(title)
-                .setContentText(label)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(label))
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setAutoCancel(true)
+                .setOngoing(ongoing)
+                .setAutoCancel(!ongoing)
                 .setDeleteIntent(stopPendingIntent)
                 .setContentIntent(pendingIntent)
                 .addAction(
@@ -422,9 +446,39 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                     "Stop Ringing",
                     stopPendingIntent
                 )
+                .build()
+        }
+
+        fun postAlertNotification(
+            context: Context,
+            notificationId: Int,
+            label: String,
+            isTimer: Boolean,
+            titleOverride: String? = null
+        ) {
+            ensureChannel(context)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+
+            val title = titleOverride?.takeIf { it.isNotBlank() }
+                ?: if (isTimer) "Timer Finished" else "ChronoSync Alarm"
+            val notification = buildAlertNotification(
+                context = context,
+                notificationId = notificationId,
+                title = title,
+                body = label,
+                isTimer = isTimer,
+                ongoing = false
+            )
 
             try {
-                NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+                NotificationManagerCompat.from(context).notify(notificationId, notification)
             } catch (_: SecurityException) {
                 // Gracefully skip if notification permission revoked
             }

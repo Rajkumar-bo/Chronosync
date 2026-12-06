@@ -768,12 +768,22 @@ private fun AuthenticatedChronoWorkspace(
                     }
 
                     Box(modifier = Modifier.weight(1f)) {
+                        val runningSessionTagId = autoStartTagId?.takeIf { it.isNotBlank() }
+                            ?: activeTimers.firstOrNull { !it.finished && it.running && it.tagId.isNotBlank() }?.tagId
+                        val activeRunningScheduleIds = remember(activeTimers) {
+                            activeTimers
+                                .filter { !it.finished && it.running && it.scheduleId.isNotBlank() }
+                                .map { it.scheduleId }
+                                .toSet()
+                        }
                         when (currentTab) {
                             MainTab.SCHEDULES -> SchedulesScreen(
                                 selectedTagId = selectedTagId,
                                 onSelectTag = { selectedTagId = it },
                                 schedulesState = schedulesState,
                                 customTagsState = customTagsState,
+                                runningSessionTagId = runningSessionTagId,
+                                activeRunningScheduleIds = activeRunningScheduleIds,
                                 onAddSchedule = viewModel::addScheduleItem,
                                 onBulkAddSchedules = viewModel::addScheduleItemsBulk,
                                 onUpdateSchedule = viewModel::updateScheduleItem,
@@ -1012,7 +1022,11 @@ private fun AuthenticatedChronoWorkspace(
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = if (activeRing.isTimer) "Timer Finished!" else "Alarm Ringing!",
+                                            text = when {
+                                                activeRing.isTimer && activeRing.alertId.startsWith("start_") -> "Timer Started!"
+                                                activeRing.isTimer -> "Timer Finished!"
+                                                else -> "Alarm Ringing!"
+                                            },
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onErrorContainer
                                         )

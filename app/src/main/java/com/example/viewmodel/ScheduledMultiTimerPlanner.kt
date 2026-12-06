@@ -840,19 +840,25 @@ object ScheduledMultiTimerPlanner {
     fun alertIdFor(run: ActiveTimerRun): String =
         run.scheduleId.ifBlank { run.runId }
 
+    fun startAlertIdFor(baseAlertId: String): String =
+        if (baseAlertId.startsWith("start_")) baseAlertId else "start_$baseAlertId"
+
     data class PlannedOsTimerAlarm(
         val alertId: String,
         val label: String,
         val triggerAtMillis: Long,
-        val tagId: String = ""
+        val tagId: String = "",
+        val isStartAlert: Boolean = false,
+        val scheduledTimeText: String = ""
     )
 
     /**
      * Computes exact wall-clock OS AlarmManager triggers for:
-     * 1. Every currently running timer (manual or allowed schedule-linked), and
-     * 2. Today's upcoming schedule-linked timers for the single active auto-start tag
-     *    (skipping any slots earlier than minStartSecondsOfDay, paused, or dismissed),
-     *    so a 30-minute timer still rings and vibrates right on time even if the screen is off.
+     * 1. Every currently running timer's finish time (manual or allowed schedule-linked), and
+     * 2. Today's upcoming schedule-linked timers for the single active auto-start tag — BOTH
+     *    their exact START time (so the device rings & vibrates when the phase begins) and their
+     *    FINISH time (skipping any slots earlier than minStartSecondsOfDay, paused, or dismissed),
+     *    so timers ring and vibrate reliably even if the screen is off or the app is in the background.
      */
     fun computeOsTimerAlarms(
         activeTimers: List<ActiveTimerRun>,
@@ -868,7 +874,7 @@ object ScheduledMultiTimerPlanner {
     ): List<PlannedOsTimerAlarm> {
         val plannedById = linkedMapOf<String, PlannedOsTimerAlarm>()
 
-        // 1. All currently running timers (respecting isolatedTagId for scheduled runs)
+        // 1. All currently running timers' completion endpoints (respecting isolatedTagId for scheduled runs)
         activeTimers.forEach { run ->
             if (run.running && !run.finished && !run.waitingForSchedule) {
                 val blockedByIsolation = !isolatedTagId.isNullOrBlank() &&
@@ -884,7 +890,8 @@ object ScheduledMultiTimerPlanner {
                         alertId = id,
                         label = run.label,
                         triggerAtMillis = endMillis,
-                        tagId = if (isScheduledTimerRun(run)) run.tagId else ""
+                        tagId = if (isScheduledTimerRun(run)) run.tagId else "",
+                        isStartAlert = false
                     )
                 }
             }
@@ -908,6 +915,24 @@ object ScheduledMultiTimerPlanner {
                     return@forEach
                 }
 
+                // Arm START ringtone & vibration right at the schedule's start second
+                val secondsUntilStart = entry.startSecondsOfDay - nowSecondsOfDay
+                if (secondsUntilStart > 0L) {
+                    val startId = startAlertIdFor(entry.scheduleId)
+                    plannedById.putIfAbsent(
+                        startId,
+                        PlannedOsTimerAlarm(
+                            alertId = startId,
+                            label = entry.label,
+                            triggerAtMillis = nowEpochMillis + secondsUntilStart * 1000L,
+                            tagId = entry.tagId,
+                            isStartAlert = true,
+                            scheduledTimeText = formatTime12h(entry.timeMinutes)
+                        )
+                    )
+                }
+
+                // Arm FINISH ringtone & vibration at the schedule's end second
                 val secondsUntilEnd = entry.endSecondsOfDay - nowSecondsOfDay
                 if (secondsUntilEnd > 0L) {
                     val endMillis = nowEpochMillis + secondsUntilEnd * 1000L
@@ -917,7 +942,8 @@ object ScheduledMultiTimerPlanner {
                             alertId = entry.scheduleId,
                             label = entry.label,
                             triggerAtMillis = endMillis,
-                            tagId = entry.tagId
+                            tagId = entry.tagId,
+                            isStartAlert = false
                         )
                     )
                 }
@@ -931,17 +957,35 @@ object ScheduledMultiTimerPlanner {
                     !(run.tagId.isNotBlank() && matchesTag(run.tagId, isolatedTagId, customTags))
                 if (blockedByIsolation) return@forEach
 
-                val endSec = run.scheduledTimeMinutes.coerceIn(0L, 1439L) * 60L + run.totalSeconds.coerceAtLeast(1L)
+                val id = alertIdFor(run)
+                val startSec = run.scheduledTimeMinutes.coerceIn(0L, 1439L) * 60L
+                val secondsUntilStart = startSec - nowSecondsOfDay
+                if (secondsUntilStart > 0L) {
+                    val startId = startAlertIdFor(id)
+                    plannedById.putIfAbsent(
+                        startId,
+                        PlannedOsTimerAlarm(
+                            alertId = startId,
+                            label = run.label,
+                            triggerAtMillis = nowEpochMillis + secondsUntilStart * 1000L,
+                            tagId = run.tagId,
+                            isStartAlert = true,
+                            scheduledTimeText = formatTime12h(run.scheduledTimeMinutes)
+                        )
+                    )
+                }
+
+                val endSec = startSec + run.totalSeconds.coerceAtLeast(1L)
                 val secondsUntilEnd = endSec - nowSecondsOfDay
                 if (secondsUntilEnd > 0L) {
-                    val id = alertIdFor(run)
                     plannedById.putIfAbsent(
                         id,
                         PlannedOsTimerAlarm(
                             alertId = id,
                             label = run.label,
                             triggerAtMillis = nowEpochMillis + secondsUntilEnd * 1000L,
-                            tagId = run.tagId
+                            tagId = run.tagId,
+                            isStartAlert = false
                         )
                     )
                 }

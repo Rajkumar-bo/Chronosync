@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -50,6 +51,7 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -69,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1053,6 +1056,7 @@ private fun TimersTabContent(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val hasActiveAutoTag = !autoStartTagId.isNullOrBlank()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1070,17 +1074,15 @@ private fun TimersTabContent(
                             it.enabled && !it.isExpired() &&
                                 ScheduledMultiTimerPlanner.matchesTag(it.tagId, tagId, customTags)
                         }
-                        val hasAuto = !autoStartTagId.isNullOrBlank() &&
-                            ScheduledMultiTimerPlanner.matchesTag(autoStartTagId, tagId, customTags)
-                        val chipText = buildString {
-                            append(label)
-                            if (count > 0) append(" ($count)")
-                            if (hasAuto) append(" • AUTO")
-                        }
+                        val hasAuto = hasActiveAutoTag &&
+                            ScheduledMultiTimerPlanner.matchesTag(autoStartTagId.orEmpty(), tagId, customTags)
+                        val chipText = if (count > 0) "$label ($count)" else label
                         TimerTagChip(
                             label = chipText,
                             selected = selectedTimerTagId == tagId,
                             dotColor = dotColor,
+                            isActiveSession = hasAuto,
+                            isDimmed = hasActiveAutoTag && !hasAuto,
                             testTagName = "timer_tag_chip_$tagId",
                             onClick = {
                                 haptics.tick()
@@ -1093,18 +1095,16 @@ private fun TimersTabContent(
                             it.enabled && !it.isExpired() &&
                                 ScheduledMultiTimerPlanner.matchesTag(it.tagId, tag.id, customTags)
                         }
-                        val hasAuto = !autoStartTagId.isNullOrBlank() &&
-                            ScheduledMultiTimerPlanner.matchesTag(autoStartTagId, tag.id, customTags)
+                        val hasAuto = hasActiveAutoTag &&
+                            ScheduledMultiTimerPlanner.matchesTag(autoStartTagId.orEmpty(), tag.id, customTags)
                         val tagColor = NamedColorPalette.resolve(tag.colorName).color
-                        val chipText = buildString {
-                            append(tag.name)
-                            if (count > 0) append(" ($count)")
-                            if (hasAuto) append(" • AUTO")
-                        }
+                        val chipText = if (count > 0) "${tag.name} ($count)" else tag.name
                         TimerTagChip(
                             label = chipText,
                             selected = selectedTimerTagId == tag.id,
                             dotColor = tagColor,
+                            isActiveSession = hasAuto,
+                            isDimmed = hasActiveAutoTag && !hasAuto,
                             testTagName = "timer_tag_chip_${tag.id}",
                             onClick = {
                                 haptics.tick()
@@ -1117,6 +1117,7 @@ private fun TimersTabContent(
                         label = "All Tags ($allCount)",
                         selected = selectedTimerTagId == null,
                         dotColor = sectionColors.timers,
+                        isDimmed = hasActiveAutoTag,
                         testTagName = "timer_tag_chip_all",
                         onClick = {
                             haptics.tick()
@@ -1233,7 +1234,9 @@ private fun TimersTabContent(
                 )
             }
             items(displayedActiveTimers, key = { it.runId }) { run ->
-                val isThisRunRinging = ringingAlert?.alertId == ScheduledMultiTimerPlanner.alertIdFor(run)
+                val baseAlertId = ScheduledMultiTimerPlanner.alertIdFor(run)
+                val isThisRunRinging = ringingAlert?.alertId == baseAlertId ||
+                    ringingAlert?.alertId == ScheduledMultiTimerPlanner.startAlertIdFor(baseAlertId)
                 val borderColor = when {
                     isThisRunRinging -> MaterialTheme.colorScheme.error
                     run.finished -> Color(0xFF10B981)
@@ -1989,10 +1992,38 @@ private fun TimersTabContent(
                         val linkedSchedule = remember(timer, schedules, customTags) {
                             ScheduledMultiTimerPlanner.resolveLinkedSchedule(timer, schedules, customTags)
                         }
+                        val resolvedTimerTag = remember(timer, schedules, customTags) {
+                            linkedSchedule?.tagId?.takeIf { it.isNotBlank() }
+                                ?: ScheduledMultiTimerPlanner.resolveTimerTagId(timer, schedules, customTags)
+                        }
+                        val isRunningNow = linkedSchedule != null && activeTimers.any {
+                            !it.finished && it.running && it.scheduleId == linkedSchedule.id
+                        }
+                        val isTimerDimmedInactive = !autoStartTagId.isNullOrBlank() &&
+                            !resolvedTimerTag.isNullOrBlank() &&
+                            !ScheduledMultiTimerPlanner.matchesTag(resolvedTimerTag, autoStartTagId, customTags)
+                        val cardAccent = if (isTimerDimmedInactive) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            accentColor
+                        }
                         Card(
                             shape = RoundedCornerShape(18.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (isTimerDimmedInactive) 0.46f else 1f)
+                                .then(
+                                    if (isRunningNow) {
+                                        Modifier.border(
+                                            width = 1.5.dp,
+                                            color = Color(0xFF10B981),
+                                            shape = RoundedCornerShape(18.dp)
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         ) {
                             Row(
                                 modifier = Modifier
@@ -2006,18 +2037,30 @@ private fun TimersTabContent(
                                         haptics.toggle(!timer.selectedForBatch)
                                         onToggleTimerBatchSelection(timer)
                                     },
-                                    colors = CheckboxDefaults.colors(checkedColor = accentColor)
+                                    colors = CheckboxDefaults.colors(checkedColor = cardAccent)
                                 )
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Text(
-                                        text = timer.label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = timer.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isRunningNow) {
+                                            ActiveSessionBadge(
+                                                compact = true,
+                                                testTagName = "saved_timer_active_badge_${timer.id}"
+                                            )
+                                        }
+                                    }
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -2025,13 +2068,17 @@ private fun TimersTabContent(
                                         if (linkedSchedule != null) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = accentColor.copy(alpha = 0.14f)
+                                                color = if (isTimerDimmedInactive) {
+                                                    MaterialTheme.colorScheme.surfaceVariant
+                                                } else {
+                                                    accentColor.copy(alpha = 0.14f)
+                                                }
                                             ) {
                                                 Text(
                                                     text = formatTime12h(linkedSchedule.timeMinutes),
                                                     fontFamily = JetBrainsMonoFontFamily,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = accentColor,
+                                                    color = cardAccent,
                                                     fontWeight = FontWeight.Bold,
                                                     maxLines = 1,
                                                     softWrap = false,
@@ -2043,7 +2090,7 @@ private fun TimersTabContent(
                                             text = formatDurationCompact(timer.durationSeconds),
                                             fontFamily = JetBrainsMonoFontFamily,
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = accentColor,
+                                            color = cardAccent,
                                             maxLines = 1,
                                             softWrap = false
                                         )
@@ -2058,9 +2105,6 @@ private fun TimersTabContent(
                                         }
                                     }
                                     if (linkedSchedule != null && linkedSchedule.enabled) {
-                                        val isRunningNow = activeTimers.any {
-                                            !it.finished && it.running && it.scheduleId == linkedSchedule.id
-                                        }
                                         val isWaitingArmed = activeTimers.any {
                                             !it.finished && it.waitingForSchedule && it.scheduleId == linkedSchedule.id
                                         }
@@ -2094,12 +2138,12 @@ private fun TimersTabContent(
                                     },
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(accentColor.copy(alpha = 0.16f))
+                                        .background(cardAccent.copy(alpha = 0.16f))
                                 ) {
                                     Icon(
                                         Icons.Filled.PlayArrow,
                                         contentDescription = "Start timer now",
-                                        tint = accentColor
+                                        tint = cardAccent
                                     )
                                 }
                                 IconButton(
@@ -2256,6 +2300,7 @@ private fun SingleActiveTagFocusCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            val hasActiveSession = !activeAutoTagId.isNullOrBlank()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2265,8 +2310,9 @@ private fun SingleActiveTagFocusCard(
             ) {
                 TimerTagChip(
                     label = "All Off",
-                    selected = activeAutoTagId.isNullOrBlank(),
+                    selected = !hasActiveSession,
                     dotColor = MaterialTheme.colorScheme.error,
+                    isDimmed = hasActiveSession,
                     testTagName = "exclusive_tag_chip_none",
                     onClick = {
                         haptics.toggle(false)
@@ -2279,8 +2325,8 @@ private fun SingleActiveTagFocusCard(
                     Triple(BuiltInTags.CALL_LIST, "Call List", sectionColors.tags)
                 )
                 builtInEntries.forEach { (tagId, label, dotColor) ->
-                    val isSelected = !activeAutoTagId.isNullOrBlank() &&
-                        ScheduledMultiTimerPlanner.matchesTag(activeAutoTagId, tagId, customTags)
+                    val isSelected = hasActiveSession &&
+                        ScheduledMultiTimerPlanner.matchesTag(activeAutoTagId.orEmpty(), tagId, customTags)
                     val count = schedules.count {
                         it.enabled && !it.isExpired() &&
                             ScheduledMultiTimerPlanner.matchesTag(it.tagId, tagId, customTags)
@@ -2289,6 +2335,8 @@ private fun SingleActiveTagFocusCard(
                         label = if (count > 0) "$label ($count)" else label,
                         selected = isSelected,
                         dotColor = dotColor,
+                        isActiveSession = isSelected,
+                        isDimmed = hasActiveSession && !isSelected,
                         testTagName = "exclusive_tag_chip_$tagId",
                         onClick = {
                             haptics.toggle(true)
@@ -2297,8 +2345,8 @@ private fun SingleActiveTagFocusCard(
                     )
                 }
                 customTags.forEach { tag ->
-                    val isSelected = !activeAutoTagId.isNullOrBlank() &&
-                        ScheduledMultiTimerPlanner.matchesTag(activeAutoTagId, tag.id, customTags)
+                    val isSelected = hasActiveSession &&
+                        ScheduledMultiTimerPlanner.matchesTag(activeAutoTagId.orEmpty(), tag.id, customTags)
                     val count = schedules.count {
                         it.enabled && !it.isExpired() &&
                             ScheduledMultiTimerPlanner.matchesTag(it.tagId, tag.id, customTags)
@@ -2308,6 +2356,8 @@ private fun SingleActiveTagFocusCard(
                         label = if (count > 0) "${tag.name} ($count)" else tag.name,
                         selected = isSelected,
                         dotColor = tagColor,
+                        isActiveSession = isSelected,
+                        isDimmed = hasActiveSession && !isSelected,
                         testTagName = "exclusive_tag_chip_${tag.id}",
                         onClick = {
                             haptics.toggle(true)
@@ -2357,28 +2407,55 @@ private fun TimerTagChip(
     label: String,
     selected: Boolean,
     dotColor: Color,
+    isActiveSession: Boolean = false,
+    isDimmed: Boolean = false,
     testTagName: String,
     onClick: () -> Unit
 ) {
+    val activeEmerald = Color(0xFF10B981)
+    val chipAlpha = when {
+        isActiveSession -> 1f
+        isDimmed && !selected -> 0.48f
+        isDimmed && selected -> 0.85f
+        else -> 1f
+    }
     FilterChip(
         selected = selected,
         onClick = onClick,
-        modifier = Modifier.testTag(testTagName),
+        modifier = Modifier
+            .alpha(chipAlpha)
+            .testTag(testTagName),
+        border = if (isActiveSession) {
+            BorderStroke(1.5.dp, activeEmerald)
+        } else {
+            FilterChipDefaults.filterChipBorder(enabled = true, selected = selected)
+        },
         leadingIcon = {
             Box(
                 modifier = Modifier
                     .size(9.dp)
                     .clip(CircleShape)
-                    .background(dotColor)
+                    .background(if (isActiveSession) activeEmerald else dotColor)
             )
         },
         label = {
-            Text(
-                text = label,
-                maxLines = 1,
-                softWrap = false,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = label,
+                    maxLines = 1,
+                    softWrap = false,
+                    fontWeight = if (selected || isActiveSession) FontWeight.Bold else FontWeight.Medium
+                )
+                if (isActiveSession) {
+                    ActiveSessionBadge(
+                        compact = true,
+                        testTagName = "${testTagName}_active_badge"
+                    )
+                }
+            }
         }
     )
 }

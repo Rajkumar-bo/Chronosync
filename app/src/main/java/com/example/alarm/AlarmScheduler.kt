@@ -274,6 +274,28 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
+    fun scheduleTimerStart(
+        timerAlertId: String,
+        label: String,
+        scheduledTimeText: String,
+        triggerAtMillis: Long,
+        tagId: String = ""
+    ) {
+        if (timerAlertId.isBlank() || triggerAtMillis <= System.currentTimeMillis()) return
+        val manager = alarmManager ?: return
+        val pendingIntent = buildTimerStartedPendingIntent(
+            timerAlertId = timerAlertId,
+            label = label,
+            scheduledTimeText = scheduledTimeText,
+            tagId = tagId
+        )
+        scheduleAlarmClockOrExact(manager, triggerAtMillis, pendingIntent, "timerStart $timerAlertId")
+        val updated = trackingPrefs.getStringSet(KEY_TRACKED_TIMER_IDS, emptySet()).orEmpty().toMutableSet()
+        if (updated.add(timerAlertId)) {
+            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, updated).commit()
+        }
+    }
+
     fun scheduleTimerCompletion(
         timerRunId: String,
         label: String,
@@ -286,23 +308,23 @@ class AlarmScheduler(private val context: Context) {
         scheduleAlarmClockOrExact(manager, triggerAtMillis, pendingIntent, "timer $timerRunId")
         val updated = trackingPrefs.getStringSet(KEY_TRACKED_TIMER_IDS, emptySet()).orEmpty().toMutableSet()
         if (updated.add(timerRunId)) {
-            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, updated).apply()
+            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, updated).commit()
         }
     }
 
     fun cancelTimerCompletion(timerRunId: String) {
         if (timerRunId.isBlank()) return
         val manager = alarmManager ?: return
-        val pendingIntent = buildTimerFinishedPendingIntent(timerRunId, "", "")
-        manager.cancel(pendingIntent)
+        manager.cancel(buildTimerFinishedPendingIntent(timerRunId, "", ""))
+        manager.cancel(buildTimerStartedPendingIntent(timerRunId, "", "", ""))
         val updated = trackingPrefs.getStringSet(KEY_TRACKED_TIMER_IDS, emptySet()).orEmpty().toMutableSet()
         if (updated.remove(timerRunId)) {
-            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, updated).apply()
+            trackingPrefs.edit().putStringSet(KEY_TRACKED_TIMER_IDS, updated).commit()
         }
     }
 
     /**
-     * Cancels every persisted OS timer alarm AND any schedule-ID timer alarm that is NOT
+     * Cancels every persisted OS timer alarm AND any schedule-ID timer start/finish alarm that is NOT
      * in [activeTimerAlertIds], preventing leftover background alarms from earlier sessions
      * or other tags from ever ringing.
      */
@@ -312,15 +334,27 @@ class AlarmScheduler(private val context: Context) {
     ) {
         val manager = alarmManager ?: return
         val persisted = trackingPrefs.getStringSet(KEY_TRACKED_TIMER_IDS, emptySet()).orEmpty()
-        val toCancel = (persisted + allKnownScheduleIds.filter { it.isNotBlank() }) - activeTimerAlertIds
+        val expandedKnown = buildSet {
+            allKnownScheduleIds.forEach { id ->
+                if (id.isNotBlank()) {
+                    add(id)
+                    add(ScheduledMultiTimerPlanner.startAlertIdFor(id))
+                }
+            }
+        }
+        val activeRingingId = TimerAlertController.ringingState.value?.alertId
+        val toCancel = (persisted + expandedKnown) - activeTimerAlertIds
         toCancel.forEach { staleId ->
             if (staleId.isNotBlank()) {
                 manager.cancel(buildTimerFinishedPendingIntent(staleId, "", ""))
-                try {
-                    NotificationManagerCompat.from(context)
-                        .cancel(ChronoAlarmReceiver.timerNotificationId(staleId))
-                } catch (_: Exception) {
-                    // Ignore
+                manager.cancel(buildTimerStartedPendingIntent(staleId, "", "", ""))
+                if (staleId != activeRingingId) {
+                    try {
+                        NotificationManagerCompat.from(context)
+                            .cancel(ChronoAlarmReceiver.timerNotificationId(staleId))
+                    } catch (_: Exception) {
+                        // Ignore
+                    }
                 }
             }
         }
@@ -330,44 +364,66 @@ class AlarmScheduler(private val context: Context) {
         }
     }
 
+    fun notifyTimerStarted(
+        timerAlertId: String,
+        label: String,
+        scheduledTimeText: String = ""
+    ) {
+        cancelTimerCompletion(timerAlertId)
+        val notificationId = ChronoAlarmReceiver.timerNotificationId(timerAlertId)
+        val title = if (scheduledTimeText.isNotBlank()) {
+            "Timer Started • $scheduledTimeText"
+        } else {
+            "Timer Started"
+        }
+        TimerRingService.startAlert(
+            context = context,
+            alertId = timerAlertId,
+            label = label,
+            notificationTitle = title,
+            notificationBody = "$label started now",
+            isTimer = true,
+            notificationId = notificationId,
+            autoSilenceMs = TimerAlertController.TIMER_START_AUTO_SILENCE_MS
+        )
+    }
+
     fun notifyTimerCompleted(timerId: String, label: String) {
         cancelTimerCompletion(timerId)
         val notificationId = ChronoAlarmReceiver.timerNotificationId(timerId)
-        TimerAlertController.startRinging(
+        TimerRingService.startAlert(
             context = context,
             alertId = timerId,
             label = label,
+            notificationTitle = "Timer Finished",
+            notificationBody = "$label time is up!",
             isTimer = true,
-            notificationId = notificationId
-        )
-        ChronoAlarmReceiver.postAlertNotification(
-            context = context,
             notificationId = notificationId,
-            label = "$label time is up!",
-            isTimer = true
+            autoSilenceMs = TimerAlertController.DEFAULT_AUTO_SILENCE_MS
         )
     }
 
     fun testTimerRing(label: String = "Multi-Timer Sound & Vibration Test") {
         val testId = "test_ring_${System.currentTimeMillis()}"
         val notificationId = ChronoAlarmReceiver.timerNotificationId(testId)
-        TimerAlertController.startRinging(
+        TimerRingService.startAlert(
             context = context,
             alertId = testId,
             label = label,
+            notificationTitle = "Timer Ring & Vibration Test",
+            notificationBody = "Ringing & vibrating! Tap Stop Ringing to silence.",
             isTimer = true,
-            notificationId = notificationId
-        )
-        ChronoAlarmReceiver.postAlertNotification(
-            context = context,
             notificationId = notificationId,
-            label = "Ringing & vibrating! Tap Stop Ringing to silence.",
-            isTimer = true
+            autoSilenceMs = TimerAlertController.DEFAULT_AUTO_SILENCE_MS
         )
     }
 
     fun stopRinging() {
-        TimerAlertController.stopRinging(context = context, cancelNotification = true)
+        TimerAlertController.stopRinging(
+            context = context,
+            cancelNotification = true,
+            stopService = true
+        )
     }
 
     fun stopRingingForTimer(timerRunId: String) {
@@ -478,6 +534,28 @@ class AlarmScheduler(private val context: Context) {
         return PendingIntent.getBroadcast(
             context,
             alarmId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildTimerStartedPendingIntent(
+        timerAlertId: String,
+        label: String,
+        scheduledTimeText: String,
+        tagId: String = ""
+    ): PendingIntent {
+        val intent = Intent(context, ChronoAlarmReceiver::class.java).apply {
+            action = ChronoAlarmReceiver.ACTION_TIMER_STARTED
+            putExtra(ChronoAlarmReceiver.EXTRA_ALARM_ID, timerAlertId)
+            putExtra(ChronoAlarmReceiver.EXTRA_LABEL, label)
+            putExtra(ChronoAlarmReceiver.EXTRA_EVENT_TIME, scheduledTimeText)
+            putExtra(ChronoAlarmReceiver.EXTRA_IS_TIMER, true)
+            putExtra(ChronoAlarmReceiver.EXTRA_TAG_ID, tagId)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            ChronoAlarmReceiver.timerNotificationId(timerAlertId),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

@@ -6,6 +6,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -113,6 +114,7 @@ import com.example.data.formatTime12h
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
+import com.example.viewmodel.ScheduledMultiTimerPlanner
 import com.example.viewmodel.TagSuggestionUiState
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -126,6 +128,8 @@ fun SchedulesScreen(
     onSelectTag: (String) -> Unit,
     schedulesState: UiState<List<ScheduleItem>>,
     customTagsState: UiState<List<CustomTag>>,
+    runningSessionTagId: String? = null,
+    activeRunningScheduleIds: Set<String> = emptySet(),
     onAddSchedule: (ScheduleDraft) -> Unit,
     onBulkAddSchedules: (List<ScheduleDraft>) -> Unit,
     onUpdateSchedule: (
@@ -168,6 +172,18 @@ fun SchedulesScreen(
 
     val activeTagObj = customTags.firstOrNull { it.id == selectedTagId }
     val activeTagName = BuiltInTags.displayName(selectedTagId, customTags)
+    val hasRunningSession = !runningSessionTagId.isNullOrBlank()
+    val isViewingActiveSessionTag = remember(runningSessionTagId, selectedTagId, customTags) {
+        !runningSessionTagId.isNullOrBlank() &&
+            ScheduledMultiTimerPlanner.matchesTag(selectedTagId, runningSessionTagId, customTags)
+    }
+    val isViewingInactiveTag = hasRunningSession && !isViewingActiveSessionTag
+    val runningSessionTagName = remember(runningSessionTagId, customTags) {
+        runningSessionTagId?.takeIf { it.isNotBlank() }?.let { BuiltInTags.displayName(it, customTags) }
+    }
+    val canonicalRunningTagId = remember(runningSessionTagId, customTags) {
+        runningSessionTagId?.let { ScheduledMultiTimerPlanner.canonicalTagId(it, customTags) } ?: runningSessionTagId
+    }
     val activeSectionColor = when (selectedTagId) {
         BuiltInTags.COLLEGE -> sectionColors.college
         BuiltInTags.VACATION -> sectionColors.vacation
@@ -259,6 +275,7 @@ fun SchedulesScreen(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
+                        .alpha(if (isViewingInactiveTag) 0.72f else 1f)
                         .testTag("expand_schedule_bar_button")
                 ) {
                     Row(
@@ -285,19 +302,44 @@ fun SchedulesScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = onActiveColor,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = CircleShape,
-                                color = onActiveColor.copy(alpha = 0.2f)
-                            ) {
-                                Text(
-                                    text = "${filteredItems.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = onActiveColor,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            if (isViewingActiveSessionTag) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                ActiveSessionBadge(
+                                    compact = true,
+                                    onColoredBanner = true,
+                                    testTagName = "compact_active_tag_badge"
                                 )
+                            } else if (isViewingInactiveTag) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = onActiveColor.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "Inactive",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = onActiveColor.copy(alpha = 0.9f),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = onActiveColor.copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        text = "${filteredItems.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = onActiveColor,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -378,6 +420,7 @@ fun SchedulesScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .alpha(if (isViewingInactiveTag) 0.72f else 1f)
                         .clip(RoundedCornerShape(24.dp))
                         .background(
                             Brush.linearGradient(
@@ -396,16 +439,36 @@ fun SchedulesScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "$activeTagName Schedule",
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = onActiveColor
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "$activeTagName Schedule",
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = onActiveColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isViewingActiveSessionTag) {
+                                        ActiveSessionBadge(
+                                            compact = false,
+                                            onColoredBanner = true,
+                                            testTagName = "banner_active_tag_badge"
+                                        )
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 val enabledCount = filteredItems.count { it.enabled }
                                 val expiryText = activeTagObj?.let { " • ${it.remainingLabel()}" } ?: ""
+                                val statusPrefix = when {
+                                    isViewingActiveSessionTag -> "Active session • "
+                                    isViewingInactiveTag && runningSessionTagName != null -> "Inactive ($runningSessionTagName is Active) • "
+                                    else -> ""
+                                }
                                 Text(
-                                    text = "${filteredItems.size} items ($enabledCount active)$expiryText",
+                                    text = "$statusPrefix${filteredItems.size} items ($enabledCount enabled)$expiryText",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = onActiveColor.copy(alpha = 0.88f)
                                 )
@@ -624,33 +687,45 @@ fun SchedulesScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val isCollegeRunning = !runningSessionTagId.isNullOrBlank() &&
+                ScheduledMultiTimerPlanner.matchesTag(BuiltInTags.COLLEGE, runningSessionTagId, customTags)
             SectionTagChip(
                 label = "College",
                 icon = Icons.Filled.School,
                 selected = selectedTagId == BuiltInTags.COLLEGE,
                 accentColor = sectionColors.college,
+                isActiveSession = isCollegeRunning,
+                isDimmed = hasRunningSession && !isCollegeRunning,
                 testTagName = "tag_chip_college",
                 onClick = {
                     haptics.tick()
                     onSelectTag(BuiltInTags.COLLEGE)
                 }
             )
+            val isVacationRunning = !runningSessionTagId.isNullOrBlank() &&
+                ScheduledMultiTimerPlanner.matchesTag(BuiltInTags.VACATION, runningSessionTagId, customTags)
             SectionTagChip(
                 label = "Vacation",
                 icon = Icons.Filled.BeachAccess,
                 selected = selectedTagId == BuiltInTags.VACATION,
                 accentColor = sectionColors.vacation,
+                isActiveSession = isVacationRunning,
+                isDimmed = hasRunningSession && !isVacationRunning,
                 testTagName = "tag_chip_vacation",
                 onClick = {
                     haptics.tick()
                     onSelectTag(BuiltInTags.VACATION)
                 }
             )
+            val isCallListRunning = !runningSessionTagId.isNullOrBlank() &&
+                ScheduledMultiTimerPlanner.matchesTag(BuiltInTags.CALL_LIST, runningSessionTagId, customTags)
             SectionTagChip(
                 label = "Call List",
                 icon = Icons.Filled.Call,
                 selected = selectedTagId == BuiltInTags.CALL_LIST,
                 accentColor = sectionColors.tags,
+                isActiveSession = isCallListRunning,
+                isDimmed = hasRunningSession && !isCallListRunning,
                 testTagName = "tag_chip_call_list",
                 onClick = {
                     haptics.tick()
@@ -660,11 +735,15 @@ fun SchedulesScreen(
             customTags.forEach { tag ->
                 val tagColor = NamedColorPalette.resolve(tag.colorName, sectionColors.tags).color
                 val suffix = if (tag.permanent) "" else " (${tag.remainingLabel()})"
+                val isTagRunning = !runningSessionTagId.isNullOrBlank() &&
+                    ScheduledMultiTimerPlanner.matchesTag(tag.id, runningSessionTagId, customTags)
                 SectionTagChip(
                     label = "${tag.name}$suffix",
                     icon = Icons.Filled.Label,
                     selected = selectedTagId == tag.id,
                     accentColor = tagColor,
+                    isActiveSession = isTagRunning,
+                    isDimmed = hasRunningSession && !isTagRunning,
                     testTagName = "tag_chip_${tag.id}",
                     onClick = {
                         haptics.tick()
@@ -792,14 +871,82 @@ fun SchedulesScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Clear indicator when viewing an inactive schedule tag while another session is running
+                    if (isViewingInactiveTag && runningSessionTagName != null && !canonicalRunningTagId.isNullOrBlank()) {
+                        item(key = "inactive_session_banner") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                                    .testTag("inactive_schedule_notice_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            ActiveSessionBadge(compact = true)
+                                            Text(
+                                                text = "$runningSessionTagName is running",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = "$activeTagName schedules are dimmed & inactive while only one session runs.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            haptics.tick()
+                                            onSelectTag(canonicalRunningTagId)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.testTag("jump_to_active_tag_button")
+                                    ) {
+                                        Text(
+                                            text = "View Active",
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Main Dashboard Summary Visualization Card (Completed vs Total Tasks Today)
                     item(key = "daily_progress_summary") {
-                        DailyProgressSummaryCard(
-                            allSchedules = allSchedules,
-                            sectionSchedules = filteredItems,
-                            activeTagName = activeTagName,
-                            accentColor = activeSectionColor
-                        )
+                        Box(modifier = Modifier.alpha(if (isViewingInactiveTag) 0.62f else 1f)) {
+                            DailyProgressSummaryCard(
+                                allSchedules = allSchedules,
+                                sectionSchedules = filteredItems,
+                                activeTagName = activeTagName,
+                                accentColor = activeSectionColor
+                            )
+                        }
                     }
 
                     if (filteredItems.isEmpty()) {
@@ -859,6 +1006,8 @@ fun SchedulesScreen(
                             ScheduleItemCard(
                                 item = item,
                                 accentColor = activeSectionColor,
+                                isDimmedInactive = isViewingInactiveTag,
+                                isRunningNow = !isViewingInactiveTag && item.id in activeRunningScheduleIds,
                                 canMoveUp = !isSearching && index > 0,
                                 canMoveDown = !isSearching && index < displayedItems.lastIndex,
                                 onToggleEnabled = {
@@ -1065,19 +1214,83 @@ fun SchedulesScreen(
 }
 
 @Composable
+internal fun ActiveSessionBadge(
+    compact: Boolean = false,
+    onColoredBanner: Boolean = false,
+    testTagName: String? = null
+) {
+    val activeEmerald = Color(0xFF10B981)
+    val containerColor = if (onColoredBanner) {
+        Color.White.copy(alpha = 0.94f)
+    } else {
+        activeEmerald.copy(alpha = 0.18f)
+    }
+    val contentColor = if (onColoredBanner) {
+        Color(0xFF047857)
+    } else {
+        activeEmerald
+    }
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        modifier = if (testTagName != null) Modifier.testTag(testTagName) else Modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 7.dp else 9.dp,
+                vertical = if (compact) 2.dp else 3.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(if (compact) 6.dp else 7.dp)
+                    .clip(CircleShape)
+                    .background(activeEmerald)
+            )
+            Text(
+                text = "Active",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
 private fun SectionTagChip(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
     accentColor: Color,
+    isActiveSession: Boolean = false,
+    isDimmed: Boolean = false,
     testTagName: String,
     onClick: () -> Unit
 ) {
     val onAccent = NamedColorPalette.onColorFor(accentColor)
+    val activeEmerald = Color(0xFF10B981)
+    val chipAlpha = when {
+        isActiveSession -> 1f
+        isDimmed && !selected -> 0.50f
+        isDimmed && selected -> 0.85f
+        else -> 1f
+    }
     FilterChip(
         selected = selected,
         onClick = onClick,
-        modifier = Modifier.testTag(testTagName),
+        modifier = Modifier
+            .alpha(chipAlpha)
+            .testTag(testTagName),
+        border = if (isActiveSession && !selected) {
+            BorderStroke(1.5.dp, activeEmerald)
+        } else {
+            FilterChipDefaults.filterChipBorder(enabled = true, selected = selected)
+        },
         leadingIcon = {
             Icon(
                 imageVector = icon,
@@ -1085,7 +1298,21 @@ private fun SectionTagChip(
                 modifier = Modifier.size(16.dp)
             )
         },
-        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        label = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (isActiveSession) {
+                    ActiveSessionBadge(
+                        compact = true,
+                        onColoredBanner = selected,
+                        testTagName = "${testTagName}_active_badge"
+                    )
+                }
+            }
+        },
         colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = accentColor,
             selectedLabelColor = onAccent,
@@ -1098,6 +1325,8 @@ private fun SectionTagChip(
 private fun ScheduleItemCard(
     item: ScheduleItem,
     accentColor: Color,
+    isDimmedInactive: Boolean = false,
+    isRunningNow: Boolean = false,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onToggleEnabled: () -> Unit,
@@ -1111,14 +1340,23 @@ private fun ScheduleItemCard(
 ) {
     val completedToday = item.isCompletedToday()
     val completedGreen = Color(0xFF10B981)
+    val cardAlpha = when {
+        isDimmedInactive && !item.enabled -> 0.34f
+        isDimmedInactive -> 0.46f
+        !item.enabled -> 0.62f
+        else -> 1f
+    }
+    val effectiveAccent = if (isDimmedInactive) MaterialTheme.colorScheme.onSurfaceVariant else accentColor
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (item.enabled) 1f else 0.62f)
+            .alpha(cardAlpha)
             .border(
-                width = 1.dp,
+                width = if (isRunningNow) 1.5.dp else 1.dp,
                 color = when {
+                    isDimmedInactive -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    isRunningNow -> completedGreen
                     completedToday -> completedGreen.copy(alpha = 0.5f)
                     item.enabled -> accentColor.copy(alpha = 0.35f)
                     else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
@@ -1138,7 +1376,10 @@ private fun ScheduleItemCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(accentColor.copy(alpha = 0.16f))
+                            .background(
+                                if (isDimmedInactive) MaterialTheme.colorScheme.surfaceVariant
+                                else accentColor.copy(alpha = 0.16f)
+                            )
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
@@ -1146,7 +1387,7 @@ private fun ScheduleItemCard(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.labelLarge,
-                            color = accentColor
+                            color = effectiveAccent
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1156,6 +1397,27 @@ private fun ScheduleItemCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (isRunningNow) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        ActiveSessionBadge(
+                            compact = true,
+                            testTagName = "schedule_item_active_badge_${item.id}"
+                        )
+                    } else if (isDimmedInactive) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "Inactive",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     if (completedToday) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Box(

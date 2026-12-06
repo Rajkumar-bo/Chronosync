@@ -320,8 +320,8 @@ class ScheduledMultiTimerTest {
             todayKey = today
         )
 
-        // At 06:45:00 with no in-app cards yet, both upcoming schedule endpoints are armed for OS AlarmManager:
-        // 07:30:00 (45m from now) and 08:15:00 (90m from now)
+        // At 06:45:00 with no in-app cards yet, BOTH start and finish endpoints for upcoming schedules are armed:
+        // 07:00 start (15m), 07:30 finish (45m), 07:30 start (45m), 08:15 finish (90m)
         val at645 = ScheduledMultiTimerPlanner.computeOsTimerAlarms(
             activeTimers = emptyList(),
             timeline = timeline,
@@ -331,9 +331,18 @@ class ScheduledMultiTimerTest {
             nowEpochMillis = baseEpochMillis,
             todayKey = today
         )
-        assertEquals(listOf("sched_700", "sched_730"), at645.map { it.alertId })
-        assertEquals(baseEpochMillis + 45L * 60_000L, at645[0].triggerAtMillis)
-        assertEquals(baseEpochMillis + 90L * 60_000L, at645[1].triggerAtMillis)
+        assertEquals(
+            listOf("start_sched_700", "sched_700", "start_sched_730", "sched_730"),
+            at645.map { it.alertId }
+        )
+        assertTrue(at645[0].isStartAlert)
+        assertEquals(baseEpochMillis + 15L * 60_000L, at645[0].triggerAtMillis)
+        assertFalse(at645[1].isStartAlert)
+        assertEquals(baseEpochMillis + 45L * 60_000L, at645[1].triggerAtMillis)
+        assertTrue(at645[2].isStartAlert)
+        assertEquals(baseEpochMillis + 45L * 60_000L, at645[2].triggerAtMillis)
+        assertFalse(at645[3].isStartAlert)
+        assertEquals(baseEpochMillis + 90L * 60_000L, at645[3].triggerAtMillis)
 
         // If user pauses the running 7:00 AM timer in-app, its OS completion alarm is removed
         // while a manual running 30m timer gets its own exact OS completion trigger.
@@ -367,8 +376,13 @@ class ScheduledMultiTimerTest {
             nowEpochMillis = baseEpochMillis,
             todayKey = today
         )
-        assertEquals(listOf("run_manual_30m", "sched_730"), afterPause.map { it.alertId })
+        assertEquals(
+            listOf("run_manual_30m", "start_sched_730", "sched_730"),
+            afterPause.map { it.alertId }
+        )
         assertEquals(baseEpochMillis + 1_800_000L, afterPause[0].triggerAtMillis)
+        assertTrue(afterPause[1].isStartAlert)
+        assertEquals(baseEpochMillis + 20L * 60_000L, afterPause[1].triggerAtMillis)
     }
 
     @Test
@@ -657,7 +671,7 @@ class ScheduledMultiTimerTest {
         assertEquals(listOf("sched_1000"), partition.upcomingOrActive.map { it.scheduleId })
         assertEquals(listOf("sched_800", "sched_900"), partition.skippedEarlierToday.map { it.scheduleId })
 
-        // 3. OS background completion alarms ONLY arm 10:00 AM (not 08:00 or 09:00)
+        // 3. OS background start & completion alarms ONLY arm 10:00 AM (not 08:00 or 09:00)
         val osAlarms = ScheduledMultiTimerPlanner.computeOsTimerAlarms(
             activeTimers = emptyList(),
             timeline = timeline,
@@ -668,7 +682,7 @@ class ScheduledMultiTimerTest {
             todayKey = today,
             minStartSecondsOfDay = minStart915
         )
-        assertEquals(listOf("sched_1000"), osAlarms.map { it.alertId })
+        assertEquals(listOf("start_sched_1000", "sched_1000"), osAlarms.map { it.alertId })
 
         // 4. At 10:00:00 AM -> 10:00 AM auto-starts automatically!
         val at1000 = ScheduledMultiTimerPlanner.evaluateAutoTriggers(
@@ -1005,10 +1019,12 @@ class ScheduledMultiTimerTest {
             customTags = customTags
         )
         assertEquals(
-            listOf("sched_dsput_1", "run_manual", "sched_dsput_upcoming"),
+            listOf("sched_dsput_1", "run_manual", "start_sched_dsput_upcoming", "sched_dsput_upcoming"),
             osAlarms.map { it.alertId }
         )
         assertEquals(dsputTag.id, osAlarms.first { it.alertId == "sched_dsput_1" }.tagId)
+        assertEquals(dsputTag.id, osAlarms.first { it.alertId == "start_sched_dsput_upcoming" }.tagId)
+        assertTrue(osAlarms.first { it.alertId == "start_sched_dsput_upcoming" }.isStartAlert)
         assertEquals(dsputTag.id, osAlarms.first { it.alertId == "sched_dsput_upcoming" }.tagId)
         assertEquals("", osAlarms.first { it.alertId == "run_manual" }.tagId)
     }
