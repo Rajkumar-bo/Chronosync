@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BeachAccess
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
@@ -61,6 +62,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -150,7 +153,9 @@ fun SchedulesScreen(
     onMoveUp: (ScheduleItem, List<ScheduleItem>) -> Unit,
     onMoveDown: (ScheduleItem, List<ScheduleItem>) -> Unit,
     onDeleteOne: (ScheduleItem) -> Unit,
+    onDeleteSelected: (List<ScheduleItem>) -> Unit = {},
     onDeleteAllInTag: (String, String) -> Unit,
+    onDeleteAllEverywhere: () -> Unit = {},
     onSetAlarmFromSchedule: (ScheduleItem) -> Unit,
     onSetTimerFromSchedule: (ScheduleItem) -> Unit,
     onOpenTagMultiTimer: (String) -> Unit = {},
@@ -222,7 +227,25 @@ fun SchedulesScreen(
     var showCustomHubDialog by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<ScheduleItem?>(null) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedScheduleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showDeleteSelectedConfirm by remember { mutableStateOf(false) }
     var isScheduleBarExpanded by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(selectedTagId) {
+        isSelectionMode = false
+        selectedScheduleIds = emptySet()
+    }
+    LaunchedEffect(filteredItems) {
+        val validIds = filteredItems.map { it.id }.toSet()
+        val pruned = selectedScheduleIds.intersect(validIds)
+        if (pruned != selectedScheduleIds) {
+            selectedScheduleIds = pruned
+        }
+        if (filteredItems.isEmpty() && isSelectionMode) {
+            isSelectionMode = false
+        }
+    }
 
     val activeTagIcon = when (selectedTagId) {
         BuiltInTags.COLLEGE -> Icons.Filled.School
@@ -1002,14 +1025,109 @@ fun SchedulesScreen(
                             }
                         }
                     } else {
+                        item(key = "schedule_bulk_delete_controls") {
+                            val selectedVisibleItems = displayedItems.filter { it.id in selectedScheduleIds }
+                            if (isSelectionMode) {
+                                BulkSelectionActionBar(
+                                    selectedCount = selectedVisibleItems.size,
+                                    totalCount = displayedItems.size,
+                                    accentColor = activeSectionColor,
+                                    onSelectAllToggle = {
+                                        haptics.tick()
+                                        val allIds = displayedItems.map { it.id }.toSet()
+                                        selectedScheduleIds = if (selectedVisibleItems.size >= displayedItems.size) {
+                                            emptySet()
+                                        } else {
+                                            allIds
+                                        }
+                                    },
+                                    onDeleteSelected = {
+                                        if (selectedVisibleItems.isNotEmpty()) {
+                                            haptics.heavyAction()
+                                            showDeleteSelectedConfirm = true
+                                        }
+                                    },
+                                    onCancel = {
+                                        haptics.tick()
+                                        isSelectionMode = false
+                                        selectedScheduleIds = emptySet()
+                                    },
+                                    testTagPrefix = "schedule_bulk_select"
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${displayedItems.size} schedule item${if (displayedItems.size == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                haptics.tick()
+                                                isSelectionMode = true
+                                                selectedScheduleIds = emptySet()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("schedule_select_multiple_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Checklist,
+                                                contentDescription = "Select multiple schedules",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = activeSectionColor
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Select", color = activeSectionColor, maxLines = 1, softWrap = false)
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                haptics.heavyAction()
+                                                showDeleteAllConfirm = true
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("schedule_delete_all_inline_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.DeleteSweep,
+                                                contentDescription = "Delete all schedules",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Delete All", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         itemsIndexed(displayedItems, key = { _, item -> item.id }) { index, item ->
+                            val isSelected = item.id in selectedScheduleIds
                             ScheduleItemCard(
                                 item = item,
                                 accentColor = activeSectionColor,
                                 isDimmedInactive = isViewingInactiveTag,
                                 isRunningNow = !isViewingInactiveTag && item.id in activeRunningScheduleIds,
-                                canMoveUp = !isSearching && index > 0,
-                                canMoveDown = !isSearching && index < displayedItems.lastIndex,
+                                selectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onToggleSelection = {
+                                    haptics.tick()
+                                    selectedScheduleIds = if (isSelected) {
+                                        selectedScheduleIds - item.id
+                                    } else {
+                                        selectedScheduleIds + item.id
+                                    }
+                                },
+                                canMoveUp = !isSearching && !isSelectionMode && index > 0,
+                                canMoveDown = !isSearching && !isSelectionMode && index < displayedItems.lastIndex,
                                 onToggleEnabled = {
                                     haptics.toggle(!item.enabled)
                                     onToggleEnabled(item)
@@ -1100,30 +1218,57 @@ fun SchedulesScreen(
         )
     }
 
-    // Delete All Confirmation Dialog
+    // Delete Selected Schedules Confirmation Dialog
+    if (showDeleteSelectedConfirm) {
+        val toDelete = displayedItems.filter { it.id in selectedScheduleIds }
+        BulkDeleteConfirmDialog(
+            title = "Delete ${toDelete.size} selected schedule${if (toDelete.size == 1) "" else "s"}?",
+            message = "This will permanently remove the selected schedule item(s) from $activeTagName.",
+            confirmLabel = "Delete (${toDelete.size})",
+            onConfirm = {
+                haptics.heavyAction()
+                showDeleteSelectedConfirm = false
+                isSelectionMode = false
+                selectedScheduleIds = emptySet()
+                onDeleteSelected(toDelete)
+            },
+            onDismiss = { showDeleteSelectedConfirm = false },
+            confirmTestTag = "confirm_delete_selected_schedules_button"
+        )
+    }
+
+    // Delete All Confirmation Dialog (Current Tag or All Tags)
     if (showDeleteAllConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteAllConfirm = false },
-            title = { Text("Delete all in $activeTagName?") },
-            text = {
-                Text("This will permanently remove all ${filteredItems.size} schedule items from $activeTagName across all synced devices.")
+        val hasOtherTagsSchedules = allSchedules.size > filteredItems.size
+        BulkDeleteConfirmDialog(
+            title = "Delete all in $activeTagName?",
+            message = "This will permanently remove all ${filteredItems.size} schedule item(s) from $activeTagName across synced devices.",
+            confirmLabel = "Delete $activeTagName (${filteredItems.size})",
+            onConfirm = {
+                haptics.heavyAction()
+                showDeleteAllConfirm = false
+                isSelectionMode = false
+                selectedScheduleIds = emptySet()
+                onDeleteAllInTag(selectedTagId, activeTagName)
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        haptics.heavyAction()
-                        showDeleteAllConfirm = false
-                        onDeleteAllInTag(selectedTagId, activeTagName)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.testTag("confirm_delete_all_button")
-                ) {
-                    Text("Delete All")
+            onDismiss = { showDeleteAllConfirm = false },
+            secondaryDestructiveLabel = if (hasOtherTagsSchedules) {
+                "Delete ALL Schedules (${allSchedules.size})"
+            } else {
+                null
+            },
+            onSecondaryDestructive = if (hasOtherTagsSchedules) {
+                {
+                    haptics.heavyAction()
+                    showDeleteAllConfirm = false
+                    isSelectionMode = false
+                    selectedScheduleIds = emptySet()
+                    onDeleteAllEverywhere()
                 }
+            } else {
+                null
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteAllConfirm = false }) { Text("Cancel") }
-            }
+            confirmTestTag = "confirm_delete_all_button"
         )
     }
 
@@ -1327,6 +1472,9 @@ private fun ScheduleItemCard(
     accentColor: Color,
     isDimmedInactive: Boolean = false,
     isRunningNow: Boolean = false,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelection: () -> Unit = {},
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onToggleEnabled: () -> Unit,
@@ -1341,6 +1489,7 @@ private fun ScheduleItemCard(
     val completedToday = item.isCompletedToday()
     val completedGreen = Color(0xFF10B981)
     val cardAlpha = when {
+        isSelected -> 1f
         isDimmedInactive && !item.enabled -> 0.34f
         isDimmedInactive -> 0.46f
         !item.enabled -> 0.62f
@@ -1353,8 +1502,13 @@ private fun ScheduleItemCard(
             .fillMaxWidth()
             .alpha(cardAlpha)
             .border(
-                width = if (isRunningNow) 1.5.dp else 1.dp,
+                width = when {
+                    isSelected -> 2.dp
+                    isRunningNow -> 1.5.dp
+                    else -> 1.dp
+                },
                 color = when {
+                    isSelected -> MaterialTheme.colorScheme.error
                     isDimmedInactive -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     isRunningNow -> completedGreen
                     completedToday -> completedGreen.copy(alpha = 0.5f)
@@ -1362,9 +1516,22 @@ private fun ScheduleItemCard(
                     else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
                 },
                 shape = RoundedCornerShape(20.dp)
+            )
+            .then(
+                if (selectionMode) {
+                    Modifier.clickable(onClick = onToggleSelection)
+                } else {
+                    Modifier
+                }
             ),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -1373,6 +1540,16 @@ private fun ScheduleItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    if (selectionMode) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { onToggleSelection() },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier.testTag("select_schedule_checkbox_${item.id}")
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))

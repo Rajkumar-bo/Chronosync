@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
@@ -125,19 +127,24 @@ fun ClockScreen(
     onAutoSetAlarmsFromSchedule: () -> Unit,
     onToggleAlarmEnabled: (AlarmItem) -> Unit,
     onDeleteAlarm: (AlarmItem) -> Unit,
+    onDeleteSelectedAlarms: (List<AlarmItem>) -> Unit = {},
     onDeleteAllAlarms: () -> Unit,
     onUpdateAutoAlarmPrefs: (enabled: Boolean?, leadMinutes: Long?) -> Unit,
     onAddManualTimer: (label: String, durationSeconds: Long, selectedForBatch: Boolean, groupName: String) -> Unit,
     onAutoSetTimersFromSchedule: () -> Unit,
     onToggleTimerBatchSelection: (TimerItem) -> Unit,
+    onSetTimersBatchSelection: (List<TimerItem>, Boolean) -> Unit = { _, _ -> },
     onStartSingleTimer: (TimerItem) -> Unit,
     onLaunchSelectedTimersOneClick: () -> Unit,
     onLaunchAllTimersOneClick: () -> Unit,
     onDeleteTimer: (TimerItem) -> Unit,
+    onDeleteSelectedTimers: (List<TimerItem>) -> Unit = {},
+    onDeleteAllTimers: (List<TimerItem>, String) -> Unit = { _, _ -> },
     onToggleActiveTimerPause: (String) -> Unit,
     onAddMinuteToActiveTimer: (String) -> Unit,
     onResetActiveTimer: (String) -> Unit,
     onDismissActiveTimer: (String) -> Unit,
+    onDismissAllActiveTimers: () -> Unit = {},
     onStopRinging: () -> Unit,
     onTestTimerRing: () -> Unit,
     onSetAutoStartForTag: (tagId: String?, enabled: Boolean) -> Unit,
@@ -376,6 +383,7 @@ fun ClockScreen(
                 onPickFromSchedule = { showPickScheduleAlarmDialog = true },
                 onToggleAlarmEnabled = onToggleAlarmEnabled,
                 onDeleteAlarm = onDeleteAlarm,
+                onDeleteSelectedAlarms = onDeleteSelectedAlarms,
                 onDeleteAllAlarms = onDeleteAllAlarms,
                 onUpdateAutoAlarmPrefs = onUpdateAutoAlarmPrefs,
                 onToggleEarlyAlert = onToggleEarlyAlert,
@@ -399,14 +407,18 @@ fun ClockScreen(
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                 onAutoSetTimersFromSchedule = onAutoSetTimersFromSchedule,
                 onToggleTimerBatchSelection = onToggleTimerBatchSelection,
+                onSetTimersBatchSelection = onSetTimersBatchSelection,
                 onStartSingleTimer = onStartSingleTimer,
                 onLaunchSelectedTimersOneClick = onLaunchSelectedTimersOneClick,
                 onLaunchAllTimersOneClick = onLaunchAllTimersOneClick,
                 onDeleteTimer = onDeleteTimer,
+                onDeleteSelectedTimers = onDeleteSelectedTimers,
+                onDeleteAllTimers = onDeleteAllTimers,
                 onToggleActiveTimerPause = onToggleActiveTimerPause,
                 onAddMinuteToActiveTimer = onAddMinuteToActiveTimer,
                 onResetActiveTimer = onResetActiveTimer,
                 onDismissActiveTimer = onDismissActiveTimer,
+                onDismissAllActiveTimers = onDismissAllActiveTimers,
                 onStopRinging = onStopRinging,
                 onTestTimerRing = onTestTimerRing,
                 onSetAutoStartForTag = onSetAutoStartForTag,
@@ -555,6 +567,7 @@ private fun AlarmsTabContent(
     onPickFromSchedule: () -> Unit,
     onToggleAlarmEnabled: (AlarmItem) -> Unit,
     onDeleteAlarm: (AlarmItem) -> Unit,
+    onDeleteSelectedAlarms: (List<AlarmItem>) -> Unit = {},
     onDeleteAllAlarms: () -> Unit,
     onUpdateAutoAlarmPrefs: (enabled: Boolean?, leadMinutes: Long?) -> Unit,
     onToggleEarlyAlert: (Boolean) -> Unit,
@@ -583,6 +596,13 @@ private fun AlarmsTabContent(
         }
     }
     val haptics = rememberChronoHaptics()
+    var isAlarmSelectionMode by remember { mutableStateOf(false) }
+    var selectedAlarmIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showDeleteSelectedAlarmsConfirm by remember { mutableStateOf(false) }
+    var showDeleteAllAlarmsConfirm by remember { mutableStateOf(false) }
+
+    val validDisplayedAlarmIds = remember(displayedAlarms) { displayedAlarms.map { it.id }.toSet() }
+    val effectiveSelectedAlarms = displayedAlarms.filter { it.id in selectedAlarmIds && it.id in validDisplayedAlarmIds }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -804,9 +824,9 @@ private fun AlarmsTabContent(
             }
         }
 
-        // Alarms Header + Clear All
+        // Alarms Header + Select Multiple / Delete All
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -817,19 +837,84 @@ private fun AlarmsTabContent(
                     } else {
                         "Armed & Saved Alarms (${displayedAlarms.size})"
                     }
-                    Text(headerTitle, style = MaterialTheme.typography.titleMedium)
-                    if (allAlarms.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                haptics.heavyAction()
-                                onDeleteAllAlarms()
+                    Text(
+                        text = headerTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (displayedAlarms.isNotEmpty() && !isAlarmSelectionMode) {
+                            TextButton(
+                                onClick = {
+                                    haptics.tick()
+                                    isAlarmSelectionMode = true
+                                    selectedAlarmIds = emptySet()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("alarm_select_multiple_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Checklist,
+                                    contentDescription = "Select multiple alarms",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = accentColor
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Select", color = accentColor, maxLines = 1, softWrap = false)
                             }
-                        ) {
-                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Clear All", color = MaterialTheme.colorScheme.error)
+                        }
+                        if (allAlarms.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    haptics.heavyAction()
+                                    showDeleteAllAlarmsConfirm = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("alarm_delete_all_button")
+                            ) {
+                                Icon(
+                                    Icons.Filled.DeleteSweep,
+                                    contentDescription = "Delete all alarms",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Delete All", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
+                }
+                if (isAlarmSelectionMode && displayedAlarms.isNotEmpty()) {
+                    BulkSelectionActionBar(
+                        selectedCount = effectiveSelectedAlarms.size,
+                        totalCount = displayedAlarms.size,
+                        accentColor = accentColor,
+                        onSelectAllToggle = {
+                            haptics.tick()
+                            selectedAlarmIds = if (effectiveSelectedAlarms.size >= displayedAlarms.size) {
+                                emptySet()
+                            } else {
+                                validDisplayedAlarmIds
+                            }
+                        },
+                        onDeleteSelected = {
+                            if (effectiveSelectedAlarms.isNotEmpty()) {
+                                haptics.heavyAction()
+                                showDeleteSelectedAlarmsConfirm = true
+                            }
+                        },
+                        onCancel = {
+                            haptics.tick()
+                            isAlarmSelectionMode = false
+                            selectedAlarmIds = emptySet()
+                        },
+                        testTagPrefix = "alarm_bulk_select"
+                    )
                 }
                 if (mutedOtherAlarmsCount > 0 && activeAutoTagName != null) {
                     Text(
@@ -877,10 +962,43 @@ private fun AlarmsTabContent(
                     items(displayedAlarms, key = { it.id }) { alarm ->
                         val alarmTagName = alarm.tagId.takeIf { it.isNotBlank() }
                             ?.let { BuiltInTags.displayName(it, customTags) }
+                        val isSelected = isAlarmSelectionMode && alarm.id in selectedAlarmIds
                         Card(
                             shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            modifier = Modifier.fillMaxWidth()
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(
+                                            width = 1.5.dp,
+                                            color = MaterialTheme.colorScheme.error,
+                                            shape = RoundedCornerShape(18.dp)
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .then(
+                                    if (isAlarmSelectionMode) {
+                                        Modifier.clickable {
+                                            haptics.tick()
+                                            selectedAlarmIds = if (isSelected) {
+                                                selectedAlarmIds - alarm.id
+                                            } else {
+                                                selectedAlarmIds + alarm.id
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         ) {
                             Row(
                                 modifier = Modifier
@@ -889,6 +1007,23 @@ private fun AlarmsTabContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                if (isAlarmSelectionMode) {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = {
+                                            haptics.tick()
+                                            selectedAlarmIds = if (isSelected) {
+                                                selectedAlarmIds - alarm.id
+                                            } else {
+                                                selectedAlarmIds + alarm.id
+                                            }
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        modifier = Modifier.testTag("select_alarm_checkbox_${alarm.id}")
+                                    )
+                                }
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -961,6 +1096,73 @@ private fun AlarmsTabContent(
             }
         }
     }
+
+    if (showDeleteSelectedAlarmsConfirm) {
+        BulkDeleteConfirmDialog(
+            title = "Delete ${effectiveSelectedAlarms.size} selected alarm${if (effectiveSelectedAlarms.size == 1) "" else "s"}?",
+            message = "Selected alarms and reminders will be cancelled and permanently removed.",
+            confirmLabel = "Delete (${effectiveSelectedAlarms.size})",
+            onConfirm = {
+                haptics.heavyAction()
+                showDeleteSelectedAlarmsConfirm = false
+                isAlarmSelectionMode = false
+                selectedAlarmIds = emptySet()
+                onDeleteSelectedAlarms(effectiveSelectedAlarms)
+            },
+            onDismiss = { showDeleteSelectedAlarmsConfirm = false },
+            confirmTestTag = "confirm_delete_selected_alarms_button"
+        )
+    }
+
+    if (showDeleteAllAlarmsConfirm) {
+        val hasHiddenOtherTagAlarms = isolatedTag != null && allAlarms.size > displayedAlarms.size && displayedAlarms.isNotEmpty()
+        BulkDeleteConfirmDialog(
+            title = if (hasHiddenOtherTagAlarms && activeAutoTagName != null) {
+                "Delete $activeAutoTagName alarms?"
+            } else {
+                "Delete all ${allAlarms.size} alarms?"
+            },
+            message = if (hasHiddenOtherTagAlarms && activeAutoTagName != null) {
+                "Remove all ${displayedAlarms.size} alarm(s) for $activeAutoTagName, or clear every alarm across all tags."
+            } else {
+                "This will cancel and permanently remove all ${allAlarms.size} saved alarms and reminders."
+            },
+            confirmLabel = if (hasHiddenOtherTagAlarms && activeAutoTagName != null) {
+                "Delete $activeAutoTagName (${displayedAlarms.size})"
+            } else {
+                "Delete All (${allAlarms.size})"
+            },
+            onConfirm = {
+                haptics.heavyAction()
+                showDeleteAllAlarmsConfirm = false
+                isAlarmSelectionMode = false
+                selectedAlarmIds = emptySet()
+                if (hasHiddenOtherTagAlarms) {
+                    onDeleteSelectedAlarms(displayedAlarms)
+                } else {
+                    onDeleteAllAlarms()
+                }
+            },
+            onDismiss = { showDeleteAllAlarmsConfirm = false },
+            secondaryDestructiveLabel = if (hasHiddenOtherTagAlarms) {
+                "Delete ALL Alarms (${allAlarms.size})"
+            } else {
+                null
+            },
+            onSecondaryDestructive = if (hasHiddenOtherTagAlarms) {
+                {
+                    haptics.heavyAction()
+                    showDeleteAllAlarmsConfirm = false
+                    isAlarmSelectionMode = false
+                    selectedAlarmIds = emptySet()
+                    onDeleteAllAlarms()
+                }
+            } else {
+                null
+            },
+            confirmTestTag = "confirm_delete_all_alarms_button"
+        )
+    }
 }
 
 @Composable
@@ -981,14 +1183,18 @@ private fun TimersTabContent(
     onOpenExactAlarmSettings: () -> Unit,
     onAutoSetTimersFromSchedule: () -> Unit,
     onToggleTimerBatchSelection: (TimerItem) -> Unit,
+    onSetTimersBatchSelection: (List<TimerItem>, Boolean) -> Unit = { _, _ -> },
     onStartSingleTimer: (TimerItem) -> Unit,
     onLaunchSelectedTimersOneClick: () -> Unit,
     onLaunchAllTimersOneClick: () -> Unit,
     onDeleteTimer: (TimerItem) -> Unit,
+    onDeleteSelectedTimers: (List<TimerItem>) -> Unit = {},
+    onDeleteAllTimers: (List<TimerItem>, String) -> Unit = { _, _ -> },
     onToggleActiveTimerPause: (String) -> Unit,
     onAddMinuteToActiveTimer: (String) -> Unit,
     onResetActiveTimer: (String) -> Unit,
     onDismissActiveTimer: (String) -> Unit,
+    onDismissAllActiveTimers: () -> Unit = {},
     onStopRinging: () -> Unit,
     onTestTimerRing: () -> Unit,
     onSetAutoStartForTag: (tagId: String?, enabled: Boolean) -> Unit,
@@ -997,6 +1203,8 @@ private fun TimersTabContent(
     onTurnOffOtherTagsScheduledTimers: () -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
+    var showDeleteSelectedTimersConfirm by remember { mutableStateOf(false) }
+    var showDeleteAllTimersConfirm by remember { mutableStateOf(false) }
     val timers = (timersState as? UiState.Success)?.data.orEmpty()
     val isolatedTag = if (isolateOtherTags) autoStartTagId?.takeIf { it.isNotBlank() } else null
     // In "All Tags" view when Single-Tag Mode is active, strictly scope to the single active tag only
@@ -1267,11 +1475,39 @@ private fun TimersTabContent(
                     else ->
                         "Live Running Multi-Timers (${displayedActiveTimers.size})"
                 }
-                Text(
-                    text = headerText,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = accentColor
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = headerText,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = accentColor,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (displayedActiveTimers.size > 1) {
+                        TextButton(
+                            onClick = {
+                                haptics.heavyAction()
+                                onDismissAllActiveTimers()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("clear_all_active_timers_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = "Stop and clear all active timers",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear All", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
             }
             items(displayedActiveTimers, key = { it.runId }) { run ->
                 val baseAlertId = ScheduledMultiTimerPlanner.alertIdFor(run)
@@ -1965,7 +2201,61 @@ private fun TimersTabContent(
             } else {
                 "Saved Timers (${sortedTimers.size})"
             }
-            Text(savedTitle, style = MaterialTheme.typography.titleMedium)
+            val selectedSavedTimers = sortedTimers.filter { it.selectedForBatch }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = savedTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (timers.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                haptics.heavyAction()
+                                showDeleteAllTimersConfirm = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("delete_all_timers_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = "Delete all saved timers",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Delete All", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+                if (sortedTimers.isNotEmpty()) {
+                    BulkSelectionActionBar(
+                        selectedCount = selectedSavedTimers.size,
+                        totalCount = sortedTimers.size,
+                        accentColor = accentColor,
+                        onSelectAllToggle = {
+                            haptics.tick()
+                            val selectAll = selectedSavedTimers.size < sortedTimers.size
+                            onSetTimersBatchSelection(sortedTimers, selectAll)
+                        },
+                        onDeleteSelected = {
+                            if (selectedSavedTimers.isNotEmpty()) {
+                                haptics.heavyAction()
+                                showDeleteSelectedTimersConfirm = true
+                            }
+                        },
+                        onCancel = null,
+                        testTagPrefix = "timer_bulk_select"
+                    )
+                }
+            }
         }
 
         when (timersState) {
@@ -2182,6 +2472,66 @@ private fun TimersTabContent(
                 }
             }
         }
+    }
+
+    if (showDeleteSelectedTimersConfirm) {
+        val selectedSavedTimers = sortedTimers.filter { it.selectedForBatch }
+        BulkDeleteConfirmDialog(
+            title = "Delete ${selectedSavedTimers.size} selected timer${if (selectedSavedTimers.size == 1) "" else "s"}?",
+            message = "The checked saved timers will be permanently removed and any active countdowns for them will stop.",
+            confirmLabel = "Delete (${selectedSavedTimers.size})",
+            onConfirm = {
+                haptics.heavyAction()
+                showDeleteSelectedTimersConfirm = false
+                onDeleteSelectedTimers(selectedSavedTimers)
+            },
+            onDismiss = { showDeleteSelectedTimersConfirm = false },
+            confirmTestTag = "confirm_delete_selected_timers_button"
+        )
+    }
+
+    if (showDeleteAllTimersConfirm) {
+        val scopedTimers = if (sortedTimers.isNotEmpty()) sortedTimers else timers
+        val hasOtherTagTimers = sortedTimers.isNotEmpty() && timers.size > sortedTimers.size
+        val scopeLabel = if (selectedTimerTagId != null && sortedTimers.isNotEmpty()) selectedTagName else "All Timers"
+        BulkDeleteConfirmDialog(
+            title = if (hasOtherTagTimers) {
+                "Delete all $selectedTagName timers?"
+            } else {
+                "Delete all ${scopedTimers.size} saved timers?"
+            },
+            message = if (hasOtherTagTimers) {
+                "Remove all ${sortedTimers.size} timer(s) in $selectedTagName, or clear every saved timer across all tags."
+            } else {
+                "This will permanently remove all ${scopedTimers.size} saved timers and stop their active countdowns."
+            },
+            confirmLabel = if (hasOtherTagTimers) {
+                "Delete $selectedTagName (${sortedTimers.size})"
+            } else {
+                "Delete All (${scopedTimers.size})"
+            },
+            onConfirm = {
+                haptics.heavyAction()
+                showDeleteAllTimersConfirm = false
+                onDeleteAllTimers(scopedTimers, scopeLabel)
+            },
+            onDismiss = { showDeleteAllTimersConfirm = false },
+            secondaryDestructiveLabel = if (hasOtherTagTimers) {
+                "Delete ALL Timers (${timers.size})"
+            } else {
+                null
+            },
+            onSecondaryDestructive = if (hasOtherTagTimers) {
+                {
+                    haptics.heavyAction()
+                    showDeleteAllTimersConfirm = false
+                    onDeleteAllTimers(timers, "All Tags")
+                }
+            } else {
+                null
+            },
+            confirmTestTag = "confirm_delete_all_timers_button"
+        )
     }
 }
 

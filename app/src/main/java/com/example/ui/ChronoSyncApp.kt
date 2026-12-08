@@ -879,7 +879,9 @@ private fun AuthenticatedChronoWorkspace(
                                 onMoveUp = viewModel::moveScheduleUp,
                                 onMoveDown = viewModel::moveScheduleDown,
                                 onDeleteOne = viewModel::deleteScheduleItem,
+                                onDeleteSelected = viewModel::deleteSelectedScheduleItems,
                                 onDeleteAllInTag = viewModel::deleteAllSchedulesForTag,
+                                onDeleteAllEverywhere = viewModel::deleteAllSchedulesAcrossAllTags,
                                 onSetAlarmFromSchedule = viewModel::setAlarmFromSchedule,
                                 onSetTimerFromSchedule = { item ->
                                     viewModel.selectTimerTag(item.tagId)
@@ -939,6 +941,7 @@ private fun AuthenticatedChronoWorkspace(
                                 onAutoSetAlarmsFromSchedule = { viewModel.autoSetAlarmsFromSchedule() },
                                 onToggleAlarmEnabled = viewModel::toggleAlarmEnabled,
                                 onDeleteAlarm = viewModel::deleteAlarm,
+                                onDeleteSelectedAlarms = viewModel::deleteSelectedAlarms,
                                 onDeleteAllAlarms = viewModel::deleteAllAlarms,
                                 onUpdateAutoAlarmPrefs = { enabled, lead ->
                                     viewModel.updateAutomationSettings(
@@ -949,6 +952,7 @@ private fun AuthenticatedChronoWorkspace(
                                 onAddManualTimer = viewModel::addManualTimer,
                                 onAutoSetTimersFromSchedule = { viewModel.autoSetTimersFromSchedule() },
                                 onToggleTimerBatchSelection = viewModel::toggleTimerBatchSelection,
+                                onSetTimersBatchSelection = viewModel::setTimersBatchSelection,
                                 onStartSingleTimer = { timer ->
                                     if (!notificationsGranted &&
                                         NotificationPermissionHelper.requiresRuntimePermission() &&
@@ -986,10 +990,13 @@ private fun AuthenticatedChronoWorkspace(
                                     }
                                 },
                                 onDeleteTimer = viewModel::deleteTimer,
+                                onDeleteSelectedTimers = viewModel::deleteSelectedTimers,
+                                onDeleteAllTimers = viewModel::deleteAllTimers,
                                 onToggleActiveTimerPause = viewModel::toggleActiveTimerPause,
                                 onAddMinuteToActiveTimer = viewModel::addMinuteToActiveTimer,
                                 onResetActiveTimer = viewModel::resetActiveTimer,
                                 onDismissActiveTimer = viewModel::dismissActiveTimer,
+                                onDismissAllActiveTimers = viewModel::dismissAllActiveTimers,
                                 onStopRinging = viewModel::stopRingingAlert,
                                 onTestTimerRing = {
                                     if (!notificationsGranted &&

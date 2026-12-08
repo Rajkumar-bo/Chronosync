@@ -526,16 +526,55 @@ class ChronoViewModel(
         }
     }
 
+    fun deleteSelectedScheduleItems(items: List<ScheduleItem>) {
+        if (items.isEmpty()) return
+        val ids = items.map { it.id }.toSet()
+        val matchingActive = _activeTimers.value.filter { it.scheduleId in ids }
+        if (matchingActive.isNotEmpty()) {
+            stopAndCancelTimerRuns(matchingActive)
+            _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId in ids }
+        }
+        viewModelScope.launch {
+            repository.deleteAllSchedulesInTag(items)
+                .onSuccess { count -> postNotice("Deleted $count selected schedule item(s)") }
+                .onFailure { postNotice("Failed to delete selected items") }
+        }
+    }
+
     fun deleteAllSchedulesForTag(tagId: String, tagName: String) {
         val items = currentSchedules().filter { it.tagId == tagId }
         if (items.isEmpty()) {
             postNotice("No items in $tagName to delete")
             return
         }
+        val ids = items.map { it.id }.toSet()
+        val matchingActive = _activeTimers.value.filter { it.scheduleId in ids }
+        if (matchingActive.isNotEmpty()) {
+            stopAndCancelTimerRuns(matchingActive)
+            _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId in ids }
+        }
         viewModelScope.launch {
             repository.deleteAllSchedulesInTag(items)
                 .onSuccess { count -> postNotice("Deleted all $count items from $tagName") }
                 .onFailure { postNotice("Failed to delete all items") }
+        }
+    }
+
+    fun deleteAllSchedulesAcrossAllTags() {
+        val items = currentSchedules()
+        if (items.isEmpty()) {
+            postNotice("No schedule items to delete")
+            return
+        }
+        val matchingActive = _activeTimers.value.filter { it.scheduleId.isNotBlank() }
+        if (matchingActive.isNotEmpty()) {
+            stopAndCancelTimerRuns(matchingActive)
+            _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId.isNotBlank() }
+        }
+        viewModelScope.launch {
+            repository.deleteAllSchedulesInTag(items)
+                .onSuccess { count -> postNotice("Deleted all $count schedules across all tags") }
+                .onFailure { postNotice("Failed to delete all schedules") }
         }
     }
 
@@ -695,6 +734,16 @@ class ChronoViewModel(
             alarmScheduler.cancelAlarm(alarm.id)
             repository.deleteAlarm(alarm.id)
                 .onSuccess { postNotice("Deleted alarm \"${alarm.label}\"") }
+        }
+    }
+
+    fun deleteSelectedAlarms(alarms: List<AlarmItem>) {
+        if (alarms.isEmpty()) return
+        viewModelScope.launch {
+            alarms.forEach { alarmScheduler.cancelAlarm(it.id) }
+            repository.deleteAllAlarms(alarms)
+                .onSuccess { count -> postNotice("Deleted $count selected alarm(s)") }
+                .onFailure { postNotice("Failed to delete selected alarms") }
         }
     }
 
@@ -1127,11 +1176,84 @@ class ChronoViewModel(
         }
     }
 
+    fun setTimersBatchSelection(timers: List<TimerItem>, selected: Boolean) {
+        val toUpdate = timers.filter { it.selectedForBatch != selected }
+        if (toUpdate.isEmpty()) return
+        viewModelScope.launch {
+            toUpdate.forEach { timer ->
+                repository.updateTimerSelection(timer.id, selected)
+            }
+        }
+    }
+
     fun deleteTimer(timer: TimerItem) {
+        val matchingActive = _activeTimers.value.filter { it.timerId == timer.id }
+        if (matchingActive.isNotEmpty()) {
+            stopAndCancelTimerRuns(matchingActive)
+            _activeTimers.value = _activeTimers.value.filterNot { it.timerId == timer.id }
+        }
         viewModelScope.launch {
             repository.deleteTimer(timer.id)
                 .onSuccess { postNotice("Deleted timer \"${timer.label}\"") }
         }
+    }
+
+    fun deleteSelectedTimers(timers: List<TimerItem>) {
+        if (timers.isEmpty()) return
+        val ids = timers.map { it.id }.toSet()
+        val matchingActive = _activeTimers.value.filter { it.timerId in ids }
+        if (matchingActive.isNotEmpty()) {
+            stopAndCancelTimerRuns(matchingActive)
+            _activeTimers.value = _activeTimers.value.filterNot { it.timerId in ids }
+        }
+        viewModelScope.launch {
+            var deleted = 0
+            timers.forEach { timer ->
+                if (repository.deleteTimer(timer.id).isSuccess) {
+                    deleted++
+                }
+            }
+            if (deleted > 0) {
+                postNotice("Deleted $deleted selected timer(s)")
+            } else {
+                postNotice("Failed to delete selected timers")
+            }
+        }
+    }
+
+    fun deleteAllTimers(timers: List<TimerItem>, scopeLabel: String) {
+        if (timers.isEmpty()) {
+            postNotice("No timers in $scopeLabel to delete")
+            return
+        }
+        val ids = timers.map { it.id }.toSet()
+        val matchingActive = _activeTimers.value.filter { it.timerId in ids }
+        if (matchingActive.isNotEmpty()) {
+            stopAndCancelTimerRuns(matchingActive)
+            _activeTimers.value = _activeTimers.value.filterNot { it.timerId in ids }
+        }
+        viewModelScope.launch {
+            var deleted = 0
+            timers.forEach { timer ->
+                if (repository.deleteTimer(timer.id).isSuccess) {
+                    deleted++
+                }
+            }
+            if (deleted > 0) {
+                postNotice("Deleted all $deleted timer(s) from $scopeLabel")
+            } else {
+                postNotice("Failed to delete timers")
+            }
+        }
+    }
+
+    fun dismissAllActiveTimers() {
+        val current = _activeTimers.value
+        if (current.isEmpty()) return
+        stopAndCancelTimerRuns(current)
+        _activeTimers.value = emptyList()
+        syncOsTimerCompletionAlarms()
+        postNotice("Stopped and cleared all ${current.size} active timer(s)")
     }
 
     fun autoSetTimersFromSchedule(tagFilter: String? = _selectedTimerTagId.value) {
