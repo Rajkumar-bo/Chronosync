@@ -107,4 +107,47 @@ class MorningReschedulePlannerTest {
         assertEquals(1230L, custom!!.slots[0].newTimeMinutes)
         assertEquals(1265L, custom.slots[1].newTimeMinutes)
     }
+
+    @Test
+    fun skippedMorningStudyCandidates_separatesSkippedFromUpcomingAndCompleted() {
+        val sample = vacationScheduleSample().map { item ->
+            // Mark v4 (8:00 AM) completed today so only v6 (8:35 AM) & v9 (10:15 AM) are skipped at 10:30 AM (630m)
+            if (item.id == "v4") item.copy(completedDate = com.example.data.todayDateKey()) else item
+        }
+        val result = MorningReschedulePlanner.skippedMorningStudyCandidates(
+            tagItems = sample,
+            currentMinutesOfDay = 630L // 10:30 AM
+        )
+
+        assertEquals(listOf("v6", "v9"), result.skippedSlots.map { it.id })
+        assertEquals(listOf("v10"), result.upcomingMorningStudy.map { it.id })
+        assertEquals(listOf("v6", "v9"), result.recommendedDefaultSelection.map { it.id })
+    }
+
+    @Test
+    fun eveningSlidePlan_slidesSkippedMorningSlotsIntoEveningWith15MinDefaultSnap() {
+        val sample = vacationScheduleSample()
+        val skipped = MorningReschedulePlanner.skippedMorningStudyCandidates(sample, currentMinutesOfDay = 600L).skippedSlots
+        assertEquals(listOf("v4", "v6"), skipped.map { it.id })
+
+        val defaultStart = MorningReschedulePlanner.defaultEveningSlideStartMinutes(
+            tagItems = sample,
+            selectedIds = skipped.map { it.id }.toSet()
+        )
+        assertTrue(defaultStart in MorningReschedulePlanner.EVENING_SLIDER_MIN_MINUTES..MorningReschedulePlanner.EVENING_SLIDER_MAX_MINUTES)
+        assertEquals(0L, defaultStart % 15L)
+
+        val slidePlan = MorningReschedulePlanner.buildEveningSlidePlan(
+            tagItems = sample,
+            selectedItems = skipped,
+            eveningStartMinutes = 1080L, // 6:00 PM
+            healthMode = SittingHealthMode.HEALTHY_30_MIN,
+            avoidConflicts = true
+        )
+        assertNotNull(slidePlan)
+        assertEquals(2, slidePlan!!.slots.size)
+        assertEquals(1080L, slidePlan.slots[0].newTimeMinutes)
+        assertEquals(1115L, slidePlan.slots[1].newTimeMinutes) // 6:00 PM + 30m + 5m stand break = 6:35 PM
+        assertTrue(slidePlan.slots.all { it.targetSectionLabel == "Evening" })
+    }
 }

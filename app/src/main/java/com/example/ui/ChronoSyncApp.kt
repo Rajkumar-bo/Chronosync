@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -76,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -913,10 +916,24 @@ private fun AuthenticatedChronoWorkspace(
                     ) {
                         if (useNavigationRail) {
                             NavigationRail(
-                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                                modifier = Modifier
+                                    .padding(start = 8.dp, top = 8.dp, bottom = 8.dp)
+                                    .threeDDepthCard(
+                                        accentColor = currentAccent,
+                                        cornerRadius = 22.dp,
+                                        elevation = 12.dp,
+                                        interactiveTilt = false,
+                                        animateEntrance = false
+                                    )
                             ) {
                                 MainTab.entries.forEach { tab ->
                                     val isSelected = currentTab == tab
+                                    val iconScale by animateFloatAsState(
+                                        targetValue = if (isSelected) 1.14f else 1f,
+                                        animationSpec = ChronoSpringSpecs.NavIconFloat,
+                                        label = "rail_icon_scale"
+                                    )
                                     NavigationRailItem(
                                         selected = isSelected,
                                         onClick = {
@@ -927,7 +944,11 @@ private fun AuthenticatedChronoWorkspace(
                                         icon = {
                                             Icon(
                                                 imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                                contentDescription = tab.label
+                                                contentDescription = tab.label,
+                                                modifier = Modifier.graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                }
                                             )
                                         },
                                         label = { Text(tab.label) }
@@ -949,15 +970,27 @@ private fun AuthenticatedChronoWorkspace(
                                 targetState = currentTab,
                                 transitionSpec = {
                                     val forward = targetState.ordinal >= initialState.ordinal
-                                    val slideEnter = if (forward) { w: Int -> w / 6 } else { w: Int -> -w / 6 }
-                                    val slideExit = if (forward) { w: Int -> -w / 8 } else { w: Int -> w / 8 }
-                                    (fadeIn(tween(240)) +
-                                        scaleIn(initialScale = 0.94f, animationSpec = tween(260)) +
-                                        slideInHorizontally(tween(260), initialOffsetX = slideEnter))
+                                    val slideEnter = if (forward) { w: Int -> w / 7 } else { w: Int -> -w / 7 }
+                                    val slideExit = if (forward) { w: Int -> -w / 9 } else { w: Int -> w / 9 }
+                                    (fadeIn(tween(220)) +
+                                        scaleIn(
+                                            initialScale = 0.96f,
+                                            animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f)
+                                        ) +
+                                        slideInHorizontally(
+                                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
+                                            initialOffsetX = slideEnter
+                                        ))
                                         .togetherWith(
-                                            fadeOut(tween(180)) +
-                                                scaleOut(targetScale = 0.95f, animationSpec = tween(200)) +
-                                                slideOutHorizontally(tween(200), targetOffsetX = slideExit)
+                                            fadeOut(tween(170)) +
+                                                scaleOut(
+                                                    targetScale = 0.97f,
+                                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
+                                                ) +
+                                                slideOutHorizontally(
+                                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
+                                                    targetOffsetX = slideExit
+                                                )
                                         )
                                         .using(SizeTransform(clip = false))
                                 },

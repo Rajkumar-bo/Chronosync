@@ -2366,7 +2366,10 @@ private fun TimersTabContent(
                     item {
                         Card(
                             shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .threeDDepthCard(accentColor = accentColor, cornerRadius = 18.dp, elevation = 8.dp)
                         ) {
                             Text(
                                 text = when {
@@ -2411,6 +2414,13 @@ private fun TimersTabContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .alpha(if (isTimerDimmedInactive) 0.46f else 1f)
+                                .threeDDepthCard(
+                                    accentColor = if (isRunningNow) Color(0xFF10B981) else cardAccent,
+                                    cornerRadius = 18.dp,
+                                    elevation = if (isRunningNow) 13.dp else 9.dp,
+                                    floating = isRunningNow,
+                                    specularSweep = isRunningNow
+                                )
                                 .then(
                                     if (isRunningNow) {
                                         Modifier.border(

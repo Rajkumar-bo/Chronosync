@@ -241,6 +241,7 @@ fun SchedulesScreen(
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedScheduleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDeleteSelectedConfirm by remember { mutableStateOf(false) }
+    var showMorningBatchShiftDialog by remember { mutableStateOf(false) }
     var showMorningRescheduleSheet by remember { mutableStateOf(false) }
     var reschedulePreselectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isScheduleBarExpanded by rememberSaveable { mutableStateOf(false) }
@@ -1127,12 +1128,12 @@ fun SchedulesScreen(
                                                     onClick = {
                                                         haptics.tick()
                                                         reschedulePreselectedIds = emptySet()
-                                                        showMorningRescheduleSheet = true
+                                                        showMorningBatchShiftDialog = true
                                                     },
                                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                     modifier = Modifier.testTag("open_morning_reschedule_button")
                                                 ) {
-                                                    Text("Shift", maxLines = 1, softWrap = false)
+                                                    Text("Shift to Eve", maxLines = 1, softWrap = false)
                                                 }
                                             }
                                         }
@@ -1161,7 +1162,7 @@ fun SchedulesScreen(
                                         if (selectedVisibleItems.isNotEmpty()) {
                                             haptics.tick()
                                             reschedulePreselectedIds = selectedVisibleItems.map { it.id }.toSet()
-                                            showMorningRescheduleSheet = true
+                                            showMorningBatchShiftDialog = true
                                         }
                                     },
                                     onDeleteSelected = {
@@ -1337,7 +1338,7 @@ fun SchedulesScreen(
                         onClick = {
                             showCustomHubDialog = false
                             reschedulePreselectedIds = emptySet()
-                            showMorningRescheduleSheet = true
+                            showMorningBatchShiftDialog = true
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1345,7 +1346,7 @@ fun SchedulesScreen(
                     ) {
                         Icon(Icons.Filled.ScheduleSend, contentDescription = null, tint = activeSectionColor)
                         Spacer(Modifier.width(8.dp))
-                        Text("Shift Morning Sitting → Evening/Night")
+                        Text("1-Click Morning → Evening Shift")
                     }
                 }
             },
@@ -1494,7 +1495,31 @@ fun SchedulesScreen(
         )
     }
 
-    // Health-Wise Morning Sitting Reschedule Sheet
+    // Dedicated 1-Click Morning Schedule Batch-Shift Dialog (Morning -> Evening)
+    if (showMorningBatchShiftDialog) {
+        MorningBatchShiftDialog(
+            activeTagName = activeTagName,
+            tagSchedules = filteredItems,
+            preselectedIds = reschedulePreselectedIds,
+            accentColor = activeSectionColor,
+            onDismiss = {
+                showMorningBatchShiftDialog = false
+                reschedulePreselectedIds = emptySet()
+            },
+            onOpenAdvancedSheet = { currentSelected ->
+                showMorningBatchShiftDialog = false
+                reschedulePreselectedIds = currentSelected
+                showMorningRescheduleSheet = true
+            },
+            onApplyBatchShift = { slots, syncPhone, resetDone ->
+                isSelectionMode = false
+                selectedScheduleIds = emptySet()
+                onRescheduleMorningSchedules(slots, syncPhone, resetDone)
+            }
+        )
+    }
+
+    // Advanced Health-Wise Morning Sitting Reschedule Sheet (Multi-Window / Split / Night)
     if (showMorningRescheduleSheet) {
         MorningRescheduleSheet(
             activeTagName = activeTagName,

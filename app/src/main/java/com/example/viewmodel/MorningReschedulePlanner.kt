@@ -137,8 +137,90 @@ object MorningReschedulePlanner {
             .sortedWith(compareBy<ScheduleItem>({ it.timeMinutes }, { it.sortOrder }, { it.title.lowercase(Locale.US) }))
     }
 
+    data class SkippedMorningStudyResult(
+        val skippedSlots: List<ScheduleItem>,
+        val upcomingMorningStudy: List<ScheduleItem>,
+        val allMorningStudy: List<ScheduleItem>,
+        val recommendedDefaultSelection: List<ScheduleItem>
+    )
+
+    const val EVENING_SLIDER_MIN_MINUTES = 990L  // 4:30 PM
+    const val EVENING_SLIDER_MAX_MINUTES = 1290L // 9:30 PM
+
     fun morningSittingCandidates(tagItems: List<ScheduleItem>): List<ScheduleItem> {
         return morningCandidates(tagItems).filter { isSittingSchedule(it) }
+    }
+
+    /**
+     * Detects morning study/sitting slots and splits them into:
+     * - [SkippedMorningStudyResult.skippedSlots]: enabled, unfinished morning study slots whose start time has already passed.
+     * - [SkippedMorningStudyResult.upcomingMorningStudy]: unfinished morning study slots still ahead.
+     * - [SkippedMorningStudyResult.recommendedDefaultSelection]: skipped slots if any exist, otherwise all unfinished morning study slots.
+     */
+    fun skippedMorningStudyCandidates(
+        tagItems: List<ScheduleItem>,
+        currentMinutesOfDay: Long
+    ): SkippedMorningStudyResult {
+        val now = currentMinutesOfDay.coerceIn(0L, 1439L)
+        val allStudy = morningSittingCandidates(tagItems)
+        val skipped = allStudy.filter { item ->
+            item.enabled && !item.isCompletedToday() && item.timeMinutes < now
+        }
+        val upcoming = allStudy.filter { item ->
+            item.enabled && !item.isCompletedToday() && item.timeMinutes >= now
+        }
+        val unfinished = allStudy.filter { item -> item.enabled && !item.isCompletedToday() }
+        val defaultSelection = when {
+            skipped.isNotEmpty() -> skipped
+            unfinished.isNotEmpty() -> unfinished
+            else -> allStudy
+        }
+        return SkippedMorningStudyResult(
+            skippedSlots = skipped,
+            upcomingMorningStudy = upcoming,
+            allMorningStudy = allStudy,
+            recommendedDefaultSelection = defaultSelection
+        )
+    }
+
+    /**
+     * Computes the smartest initial evening slider start time (snapped to 15-min intervals in 4:30 PM..9:30 PM).
+     */
+    fun defaultEveningSlideStartMinutes(
+        tagItems: List<ScheduleItem>,
+        selectedIds: Set<String>
+    ): Long {
+        val raw = preferredEveningStart(tagItems, selectedIds)
+            .coerceIn(EVENING_SLIDER_MIN_MINUTES, EVENING_SLIDER_MAX_MINUTES)
+        return ((raw + 7L) / 15L) * 15L
+    }
+
+    /**
+     * Builds a 1-click evening slide plan starting at [eveningStartMinutes] (clamped to evening/night hours),
+     * automatically spacing blocks with healthy stand breaks and skipping around fixed meals/walks/sleep.
+     */
+    fun buildEveningSlidePlan(
+        tagItems: List<ScheduleItem>,
+        selectedItems: List<ScheduleItem>,
+        eveningStartMinutes: Long,
+        healthMode: SittingHealthMode = SittingHealthMode.HEALTHY_30_MIN,
+        avoidConflicts: Boolean = true
+    ): RecommendedReschedulePlan? {
+        val clampedStart = eveningStartMinutes.coerceIn(960L, 1320L)
+        val plan = buildCustomPlan(
+            tagItems = tagItems,
+            selectedItems = selectedItems,
+            customStartMinutes = clampedStart,
+            healthMode = healthMode,
+            avoidConflicts = avoidConflicts
+        ) ?: return null
+        return plan.copy(
+            preset = ReschedulePresetKind.EVENING_FOCUS,
+            title = "Evening Slide (${formatTime12h(clampedStart)})",
+            subtitle = "${healthMode.shortLabel} • ${plan.windowSummary}",
+            badgeText = "1-Click Evening",
+            isRecommended = true
+        )
     }
 
     fun buildRecommendedPlans(

@@ -343,7 +343,15 @@ fun AiCustomizerScreen(
                 item {
                     Card(
                         shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .threeDDepthCard(
+                                accentColor = aiAccent,
+                                cornerRadius = 20.dp,
+                                elevation = 10.dp,
+                                specularSweep = true
+                            )
                     ) {
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Ask Any AI to Customize Everything", style = MaterialTheme.typography.titleMedium, color = aiAccent)

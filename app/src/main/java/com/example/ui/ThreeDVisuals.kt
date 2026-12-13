@@ -2,10 +2,12 @@ package com.example.ui
 
 import android.content.Context
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -21,9 +23,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,10 +44,12 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -55,22 +61,28 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.NamedColorPalette
 import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
@@ -123,6 +135,112 @@ object UiMotionPreferences {
 }
 
 val LocalThreeDEnabled = staticCompositionLocalOf { true }
+
+/**
+ * Pure-Kotlin 3D surface lighting & spring dynamics math helpers.
+ * Zero Android runtime dependencies so all tilt, spotlight, and elastic stretch math is 100% unit-testable.
+ */
+object ThreeDLightingMath {
+    const val DEFAULT_LIGHT_NORM_X = 0.22f
+    const val DEFAULT_LIGHT_NORM_Y = 0.14f
+
+    data class SurfaceTilt(
+        val rotationX: Float,
+        val rotationY: Float,
+        val lightNormX: Float,
+        val lightNormY: Float
+    )
+
+    val NeutralSurfaceTilt = SurfaceTilt(
+        rotationX = 0f,
+        rotationY = 0f,
+        lightNormX = DEFAULT_LIGHT_NORM_X,
+        lightNormY = DEFAULT_LIGHT_NORM_Y
+    )
+
+    /**
+     * Computes physically plausible subtle 3D surface tilt and specular key-light position
+     * from a pointer coordinate inside a card of size [width] x [height].
+     */
+    fun computeSurfaceTilt(
+        touchX: Float,
+        touchY: Float,
+        width: Float,
+        height: Float,
+        maxTiltDeg: Float = 2.6f
+    ): SurfaceTilt {
+        if (width <= 0f || height <= 0f || maxTiltDeg <= 0f) return NeutralSurfaceTilt
+        val normX = (touchX / width).coerceIn(0f, 1f)
+        val normY = (touchY / height).coerceIn(0f, 1f)
+        val centeredX = (normX * 2f - 1f).coerceIn(-1f, 1f)
+        val centeredY = (normY * 2f - 1f).coerceIn(-1f, 1f)
+        return SurfaceTilt(
+            // Pressing near top edge pushes top away (+rotationX); pressing near bottom pushes bottom away (-rotationX)
+            rotationX = (-centeredY * maxTiltDeg).coerceIn(-maxTiltDeg, maxTiltDeg),
+            // Pressing near right edge pushes right away (+rotationY); pressing near left pushes left away (-rotationY)
+            rotationY = (centeredX * maxTiltDeg).coerceIn(-maxTiltDeg, maxTiltDeg),
+            lightNormX = normX.coerceIn(0.08f, 0.92f),
+            lightNormY = normY.coerceIn(0.08f, 0.92f)
+        )
+    }
+
+    /**
+     * Maps a spring-animated dock tab slot index (0..itemCount-1) into a normalized horizontal
+     * spotlight coordinate so the dock's specular highlight glides smoothly with the active tab.
+     */
+    fun computeDockSpotlightNormX(activeSlotFraction: Float, itemCount: Int): Float {
+        if (itemCount <= 0) return 0.5f
+        val clampedSlot = activeSlotFraction.coerceIn(0f, (itemCount - 1).toFloat())
+        return ((clampedSlot + 0.5f) / itemCount.toFloat()).coerceIn(0.08f, 0.92f)
+    }
+
+    /**
+     * Computes subtle elastic stretch (1.0..1.14) for the sliding active dock pill while it travels
+     * between tabs under spring physics, returning cleanly to 1.0f at rest.
+     */
+    fun computePillTravelStretch(currentSlot: Float, targetSlot: Int): Float {
+        val distance = abs(targetSlot.toFloat() - currentSlot)
+        return (1f + (distance * 0.12f)).coerceIn(1f, 1.14f)
+    }
+}
+
+/**
+ * Calibrated spring physics presets shared across bottom navigation, pills, and 3D depth cards.
+ */
+object ChronoSpringSpecs {
+    val DockReveal: SpringSpec<Float> = spring(
+        dampingRatio = 0.70f,
+        stiffness = 360f
+    )
+    val DockTuck: SpringSpec<Float> = spring(
+        dampingRatio = 0.88f,
+        stiffness = 430f
+    )
+    val PillGlide: SpringSpec<Float> = spring(
+        dampingRatio = 0.74f,
+        stiffness = 420f
+    )
+    val CardTilt: SpringSpec<Float> = spring(
+        dampingRatio = 0.64f,
+        stiffness = 450f
+    )
+    val CardEntrance: SpringSpec<Float> = spring(
+        dampingRatio = 0.78f,
+        stiffness = 310f
+    )
+    val NavIconFloat: SpringSpec<Float> = spring(
+        dampingRatio = 0.58f,
+        stiffness = 480f
+    )
+    val NavIconDp: SpringSpec<Dp> = spring(
+        dampingRatio = 0.60f,
+        stiffness = 460f
+    )
+    val ElevationDp: SpringSpec<Dp> = spring(
+        dampingRatio = 0.72f,
+        stiffness = 400f
+    )
+}
 
 /**
  * Full-screen volumetric 3D animated stage placed behind ChronoSync content:
@@ -266,9 +384,11 @@ fun ThreeDAmbientStage(
 }
 
 /**
- * Gives any Card or container sculpted 3D volumetric thickness:
- * - Colored ambient/spot shadow glow
- * - Subtle top specular light bevel & darker extruded bottom 3D pedestal rim
+ * Gives any Card or container subtle sculpted 3D depth lighting and responsive spring physics:
+ * - Theme-aware directional key-light dome + colored ambient under-rim bounce glow
+ * - Crisp top specular catch-light bevel fading into a grounded bottom shadow lip
+ * - Non-consuming touch-reactive 3D spring micro-tilt & elevation press response (auto-releases on scroll)
+ * - Smooth spring entrance settle when cards mount into view
  * - Optional continuous subtle 3D hover motion and sweeping glass light sheen
  */
 fun Modifier.threeDDepthCard(
@@ -276,13 +396,31 @@ fun Modifier.threeDDepthCard(
     cornerRadius: Dp = 20.dp,
     elevation: Dp = 10.dp,
     floating: Boolean = false,
-    specularSweep: Boolean = false
+    specularSweep: Boolean = false,
+    interactiveTilt: Boolean = true,
+    animateEntrance: Boolean = true
 ): Modifier = composed {
     val enabled = LocalThreeDEnabled.current
     if (!enabled) return@composed this
 
     val shape = RoundedCornerShape(cornerRadius)
     val density = LocalDensity.current.density
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+
+    var cardSize by remember { mutableStateOf(IntSize.Zero) }
+    var isPressed by remember { mutableStateOf(false) }
+    var targetTilt by remember { mutableStateOf(ThreeDLightingMath.NeutralSurfaceTilt) }
+
+    // Subtle spring entrance animation when card first composes
+    val entranceProgress = remember { Animatable(if (animateEntrance) 0f else 1f) }
+    LaunchedEffect(animateEntrance) {
+        if (animateEntrance && entranceProgress.value < 1f) {
+            entranceProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = ChronoSpringSpecs.CardEntrance
+            )
+        }
+    }
 
     val infiniteTransition = if (floating || specularSweep) {
         rememberInfiniteTransition(label = "three_d_card_motion")
@@ -310,48 +448,174 @@ fun Modifier.threeDDepthCard(
         label = "card_specular_sweep"
     ) ?: remember { mutableFloatStateOf(-1f) })
 
-    val tiltX = if (floating) sin(floatPhase) * 1.15f else 0f
-    val tiltY = if (floating) cos(floatPhase) * 1.15f else 0f
+    // Smooth spring physics for touch-reactive micro-tilt, scale, elevation & dynamic specular light
+    val springRotX by animateFloatAsState(
+        targetValue = if (isPressed) targetTilt.rotationX else 0f,
+        animationSpec = ChronoSpringSpecs.CardTilt,
+        label = "card_spring_rot_x"
+    )
+    val springRotY by animateFloatAsState(
+        targetValue = if (isPressed) targetTilt.rotationY else 0f,
+        animationSpec = ChronoSpringSpecs.CardTilt,
+        label = "card_spring_rot_y"
+    )
+    val springPressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.986f else 1f,
+        animationSpec = ChronoSpringSpecs.CardTilt,
+        label = "card_spring_press_scale"
+    )
+    val springLightX by animateFloatAsState(
+        targetValue = if (isPressed) targetTilt.lightNormX else ThreeDLightingMath.DEFAULT_LIGHT_NORM_X,
+        animationSpec = ChronoSpringSpecs.CardTilt,
+        label = "card_spring_light_x"
+    )
+    val springLightY by animateFloatAsState(
+        targetValue = if (isPressed) targetTilt.lightNormY else ThreeDLightingMath.DEFAULT_LIGHT_NORM_Y,
+        animationSpec = ChronoSpringSpecs.CardTilt,
+        label = "card_spring_light_y"
+    )
+    val pressGlowBoost by animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = ChronoSpringSpecs.CardTilt,
+        label = "card_press_glow_boost"
+    )
+    val animatedElevation by animateDpAsState(
+        targetValue = if (isPressed) (elevation * 0.62f).coerceAtLeast(3.dp) else elevation,
+        animationSpec = ChronoSpringSpecs.ElevationDp,
+        label = "card_spring_elevation"
+    )
+
+    val floatTiltX = if (floating) sin(floatPhase) * 1.15f else 0f
+    val floatTiltY = if (floating) cos(floatPhase) * 1.15f else 0f
     val hoverY = if (floating) sin(floatPhase) * 2.4f else 0f
 
+    val enterFraction = entranceProgress.value.coerceIn(0f, 1.05f)
+    val enterScale = 0.974f + 0.026f * enterFraction
+    val enterTranslationPx = (1f - enterFraction) * 10f * density
+    val enterRotX = (1f - enterFraction) * 2.4f
+
+    val pointerModifier = if (interactiveTilt) {
+        Modifier
+            .onSizeChanged { cardSize = it }
+            .pointerInput(enabled, interactiveTilt) {
+                awaitPointerEventScope {
+                    var downPosition: Offset? = null
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val activeChanges = event.changes.filter { it.pressed }
+                        val firstChange = activeChanges.firstOrNull()
+                        if (firstChange != null) {
+                            val pos = firstChange.position
+                            if (downPosition == null) {
+                                downPosition = pos
+                                if (cardSize.width > 0 && cardSize.height > 0) {
+                                    targetTilt = ThreeDLightingMath.computeSurfaceTilt(
+                                        touchX = pos.x,
+                                        touchY = pos.y,
+                                        width = cardSize.width.toFloat(),
+                                        height = cardSize.height.toFloat(),
+                                        maxTiltDeg = 2.4f
+                                    )
+                                }
+                                isPressed = true
+                            } else {
+                                // Immediately release tilt if the user starts scrolling or dragging
+                                val moved = hypot(
+                                    (pos.x - downPosition.x).toDouble(),
+                                    (pos.y - downPosition.y).toDouble()
+                                ).toFloat()
+                                if (moved > 18f) {
+                                    isPressed = false
+                                }
+                            }
+                        } else {
+                            downPosition = null
+                            if (isPressed) {
+                                isPressed = false
+                            }
+                        }
+                    }
+                }
+            }
+    } else {
+        Modifier
+    }
+
     this
+        .then(pointerModifier)
         .graphicsLayer {
-            cameraDistance = 14f * density
-            rotationX = tiltX
-            rotationY = tiltY
-            translationY = hoverY
+            cameraDistance = 15f * density
+            rotationX = floatTiltX + springRotX + enterRotX
+            rotationY = floatTiltY + springRotY
+            val combinedScale = springPressScale * enterScale
+            scaleX = combinedScale
+            scaleY = combinedScale
+            translationY = hoverY + enterTranslationPx
+            alpha = (0.72f + 0.28f * enterFraction).coerceIn(0f, 1f)
         }
         .shadow(
-            elevation = elevation,
+            elevation = animatedElevation,
             shape = shape,
-            ambientColor = accentColor.copy(alpha = 0.55f),
-            spotColor = accentColor.copy(alpha = 0.65f)
+            ambientColor = accentColor.copy(alpha = if (isLightSurface) 0.34f else 0.52f),
+            spotColor = accentColor.copy(alpha = if (isLightSurface) 0.44f else 0.66f)
         )
         .drawWithContent {
             drawContent()
             val radiusPx = cornerRadius.toPx()
             val corner = CornerRadius(radiusPx, radiusPx)
+            val keyHighlightAlpha = if (isLightSurface) {
+                0.24f + 0.14f * pressGlowBoost
+            } else {
+                0.13f + 0.10f * pressGlowBoost
+            }
 
-            // Subtle glossy top-to-bottom lighting gradient for 3D curvature
+            // 1. Subtle directional studio key-light dome (tracks touch press smoothly)
+            drawRoundRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = keyHighlightAlpha),
+                        accentColor.copy(alpha = 0.05f + 0.05f * pressGlowBoost),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * springLightX, size.height * springLightY),
+                    radius = size.maxDimension * 0.78f
+                ),
+                cornerRadius = corner
+            )
+
+            // 2. Subtle glossy top-to-bottom depth curvature veil
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.11f),
+                        Color.White.copy(alpha = if (isLightSurface) 0.16f else 0.09f),
                         Color.Transparent,
-                        Color.Black.copy(alpha = 0.16f)
+                        Color.Black.copy(alpha = if (isLightSurface) 0.06f else 0.18f)
                     )
                 ),
                 cornerRadius = corner
             )
 
-            // Optional animated diagonal specular light sheen
+            // 3. Delicate ambient accent under-rim bounce reflection on lower-right corner
+            drawRoundRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = if (isLightSurface) 0.08f else 0.13f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.86f, size.height * 0.94f),
+                    radius = size.maxDimension * 0.52f
+                ),
+                cornerRadius = corner
+            )
+
+            // 4. Optional animated diagonal specular light sheen
             if (specularSweep && sweepProgress > -0.45f) {
                 val bandX = size.width * sweepProgress
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         colors = listOf(
                             Color.Transparent,
-                            Color.White.copy(alpha = 0.11f),
+                            Color.White.copy(alpha = if (isLightSurface) 0.18f else 0.12f),
                             Color.Transparent
                         ),
                         start = Offset(bandX - size.width * 0.25f, 0f),
@@ -361,13 +625,13 @@ fun Modifier.threeDDepthCard(
                 )
             }
 
-            // Crisp 3D rim bevel (bright top catch-light fading into tinted shadow bottom)
+            // 5. Crisp 3D rim bevel (luminous top catch-light fading into tinted side & grounded bottom shadow)
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.34f),
-                        accentColor.copy(alpha = 0.26f),
-                        Color.Black.copy(alpha = 0.30f)
+                        Color.White.copy(alpha = (if (isLightSurface) 0.62f else 0.34f) + 0.12f * pressGlowBoost),
+                        accentColor.copy(alpha = 0.22f + 0.14f * pressGlowBoost),
+                        Color.Black.copy(alpha = if (isLightSurface) 0.14f else 0.32f)
                     )
                 ),
                 cornerRadius = corner,
@@ -413,15 +677,15 @@ fun Modifier.threeDHeroSlab(
     this
         .graphicsLayer {
             cameraDistance = 15f * density
-            rotationX = sin(wave) * 1.8f
-            rotationY = cos(wave) * 1.9f
-            translationY = sin(wave) * 2.5f
+            rotationX = sin(wave) * 1.6f
+            rotationY = cos(wave) * 1.7f
+            translationY = sin(wave) * 2.2f
         }
         .shadow(
             elevation = 16.dp,
             shape = shape,
-            ambientColor = accentColor.copy(alpha = 0.75f),
-            spotColor = accentColor.copy(alpha = 0.85f)
+            ambientColor = accentColor.copy(alpha = 0.72f),
+            spotColor = accentColor.copy(alpha = 0.82f)
         )
         .drawWithContent {
             drawContent()
@@ -432,7 +696,7 @@ fun Modifier.threeDHeroSlab(
             drawRoundRect(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.24f),
+                        Color.White.copy(alpha = 0.26f),
                         Color.Transparent
                     ),
                     center = Offset(size.width * 0.18f, size.height * 0.12f),
@@ -460,9 +724,9 @@ fun Modifier.threeDHeroSlab(
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.45f),
-                        Color.White.copy(alpha = 0.10f),
-                        Color.Black.copy(alpha = 0.35f)
+                        Color.White.copy(alpha = 0.48f),
+                        Color.White.copy(alpha = 0.12f),
+                        Color.Black.copy(alpha = 0.34f)
                     )
                 ),
                 cornerRadius = corner,
@@ -481,26 +745,17 @@ fun Modifier.threeDPressTilt(pressed: Boolean): Modifier = composed {
     val density = LocalDensity.current.density
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = ChronoSpringSpecs.CardTilt,
         label = "three_d_press_scale"
     )
     val rotX by animateFloatAsState(
-        targetValue = if (pressed) 7f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (pressed) 6.5f else 0f,
+        animationSpec = ChronoSpringSpecs.CardTilt,
         label = "three_d_press_tilt"
     )
     val pressY by animateFloatAsState(
-        targetValue = if (pressed) 4f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (pressed) 3.5f else 0f,
+        animationSpec = ChronoSpringSpecs.CardTilt,
         label = "three_d_press_y"
     )
 
@@ -576,13 +831,13 @@ data class DockNavItem(
 )
 
 /**
- * Two-tier 3D Bottom Navigation Assembly:
- * 1. Upper tier (positioned directly ABOVE the up-bar): Floating 3D Navigation Bar with all tabs
- *    and glowing auto-hide countdown hairline.
- * 2. Bottom tier (anchored at the very bottom): Compact 3D "Up Bar" handle pill displaying the
- *    active section and an animated up/down chevron. Clicking the up-bar raises the 3D Navigation
- *    Bar right above it; after the auto-hide timeout (or on second click / tab pick), the
- *    navigation bar smoothly folds back down into the bottom section.
+ * Two-tier 3D Bottom Navigation Assembly with subtle 3D depth lighting & smooth spring physics:
+ * 1. Upper tier (positioned directly ABOVE the up-bar): Floating 3D Navigation Bar with a
+ *    spring-gliding luminous glass active pill, active-tab tracking overhead spotlight,
+ *    spring-lifted tab icons, Material ripple feedback, and glowing auto-hide countdown hairline.
+ * 2. Bottom tier (anchored at the very bottom): Compact sculpted 3D "Up Bar" handle pill displaying
+ *    the active section, dynamic studio depth lighting, spring-breathing grip bar, and animated
+ *    up/down chevron. Clicking raises or tucks the 3D Navigation Bar smoothly with spring physics.
  */
 @Composable
 fun ThreeDAutoHideBottomDock(
@@ -598,28 +853,47 @@ fun ThreeDAutoHideBottomDock(
 ) {
     val threeDEnabled = LocalThreeDEnabled.current
     val density = LocalDensity.current.density
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
 
+    val smoothAccent by animateColorAsState(
+        targetValue = accentColor,
+        animationSpec = tween(durationMillis = 360),
+        label = "dock_smooth_accent"
+    )
+
+    // Smooth spring physics in BOTH expand and tuck directions
     val progressVisibility by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = if (visible) {
-            spring(
-                dampingRatio = 0.74f,
-                stiffness = Spring.StiffnessMediumLow
-            )
-        } else {
-            tween(durationMillis = 300, easing = FastOutSlowInEasing)
-        },
+        animationSpec = if (visible) ChronoSpringSpecs.DockReveal else ChronoSpringSpecs.DockTuck,
         label = "three_d_dock_visibility"
     )
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (visible) 180f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.72f,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = ChronoSpringSpecs.NavIconFloat,
         label = "up_bar_chevron_rotation"
     )
+
+    val gripWidth by animateDpAsState(
+        targetValue = if (visible) 40.dp else 28.dp,
+        animationSpec = ChronoSpringSpecs.NavIconDp,
+        label = "up_bar_grip_width"
+    )
+
+    val upBarElevation by animateDpAsState(
+        targetValue = if (visible) 16.dp else 11.dp,
+        animationSpec = ChronoSpringSpecs.ElevationDp,
+        label = "up_bar_elevation"
+    )
+
+    val selectedIndex = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    val animatedSlot by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = ChronoSpringSpecs.PillGlide,
+        label = "dock_sliding_pill_slot"
+    )
+    val spotlightNormX = ThreeDLightingMath.computeDockSpotlightNormX(animatedSlot, items.size)
+    val pillTravelStretch = ThreeDLightingMath.computePillTravelStretch(animatedSlot, selectedIndex)
 
     // Smooth auto-hide countdown progress bar along the dock's bottom rim
     var countdownFraction by remember { mutableFloatStateOf(1f) }
@@ -644,19 +918,20 @@ fun ThreeDAutoHideBottomDock(
         countdownFraction = 0f
     }
 
-    val dockShape = RoundedCornerShape(26.dp)
+    val dockShape = RoundedCornerShape(28.dp)
     val upBarShape = RoundedCornerShape(999.dp)
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val surfaceLower = MaterialTheme.colorScheme.surfaceContainer
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceMuted = MaterialTheme.colorScheme.onSurfaceVariant
     val activeItem = items.firstOrNull { it.id == selectedId } ?: items.firstOrNull()
 
     val infiniteTransition = rememberInfiniteTransition(label = "dock_active_bob")
     val activeFloatPx by infiniteTransition.animateFloat(
-        initialValue = -1.5f,
-        targetValue = 1.5f,
+        initialValue = -1.2f,
+        targetValue = 1.2f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_800, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 2_000, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "dock_icon_bob"
@@ -677,46 +952,73 @@ fun ThreeDAutoHideBottomDock(
                     .widthIn(max = 560.dp)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        cameraDistance = 14f * density
-                        val hiddenOffsetPx = 76.dp.toPx()
+                        cameraDistance = 15f * density
+                        val hiddenOffsetPx = 74.dp.toPx()
                         translationY = (1f - progressVisibility) * hiddenOffsetPx
-                        rotationX = if (threeDEnabled) (1f - progressVisibility) * -36f else 0f
-                        val s = 0.86f + 0.14f * progressVisibility
+                        rotationX = if (threeDEnabled) (1f - progressVisibility) * -32f else 0f
+                        val s = 0.88f + 0.12f * progressVisibility
                         scaleX = s
                         scaleY = s
                         alpha = progressVisibility.coerceIn(0f, 1f)
                     }
                     .shadow(
-                        elevation = 18.dp,
+                        elevation = 20.dp,
                         shape = dockShape,
-                        ambientColor = accentColor.copy(alpha = 0.65f),
-                        spotColor = accentColor.copy(alpha = 0.80f)
+                        ambientColor = smoothAccent.copy(alpha = if (isLightSurface) 0.42f else 0.65f),
+                        spotColor = smoothAccent.copy(alpha = if (isLightSurface) 0.56f else 0.82f)
                     )
                     .clip(dockShape)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                surfaceColor.copy(alpha = 0.97f),
-                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.98f)
+                                surfaceColor.copy(alpha = 0.96f),
+                                surfaceLower.copy(alpha = 0.98f)
                             )
                         )
                     )
                     .drawWithContent {
                         drawContent()
-                        val r = 26.dp.toPx()
+                        val r = 28.dp.toPx()
                         val cr = CornerRadius(r, r)
+
+                        // Dynamic overhead studio spotlight gliding above the active tab
+                        drawRoundRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = if (isLightSurface) 0.28f else 0.14f),
+                                    smoothAccent.copy(alpha = if (isLightSurface) 0.08f else 0.12f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * spotlightNormX, size.height * 0.08f),
+                                radius = size.width * 0.44f
+                            ),
+                            cornerRadius = cr
+                        )
+
+                        // Subtle colored under-glow reflecting off the dock floor beneath the active pill
+                        drawRoundRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    smoothAccent.copy(alpha = if (isLightSurface) 0.12f else 0.20f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * spotlightNormX, size.height * 0.98f),
+                                radius = size.width * 0.34f
+                            ),
+                            cornerRadius = cr
+                        )
 
                         // Top specular glass highlight & bottom 3D extrusion bevel
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.38f),
-                                    accentColor.copy(alpha = 0.28f),
-                                    Color.Black.copy(alpha = 0.34f)
+                                    Color.White.copy(alpha = if (isLightSurface) 0.68f else 0.38f),
+                                    smoothAccent.copy(alpha = 0.26f),
+                                    Color.Black.copy(alpha = if (isLightSurface) 0.16f else 0.36f)
                                 )
                             ),
                             cornerRadius = cr,
-                            style = Stroke(width = 1.5.dp.toPx())
+                            style = Stroke(width = 1.4.dp.toPx())
                         )
 
                         // Subtle glowing auto-hide countdown hairline along bottom edge
@@ -727,9 +1029,9 @@ fun ThreeDAutoHideBottomDock(
                             drawLine(
                                 brush = Brush.horizontalGradient(
                                     colors = listOf(
-                                        accentColor.copy(alpha = 0.25f),
-                                        accentColor,
-                                        accentColor.copy(alpha = 0.25f)
+                                        smoothAccent.copy(alpha = 0.25f),
+                                        smoothAccent,
+                                        smoothAccent.copy(alpha = 0.25f)
                                     ),
                                     startX = startX,
                                     endX = startX + barWidth
@@ -742,101 +1044,144 @@ fun ThreeDAutoHideBottomDock(
                     }
                     .testTag("three_d_auto_hide_dock")
             ) {
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 6.dp, vertical = 7.dp)
                 ) {
-                    items.forEach { item ->
-                        val isSelected = item.id == selectedId
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val isPressed by interactionSource.collectIsPressedAsState()
-                        val liftDp by animateDpAsState(
-                            targetValue = if (isSelected) 3.dp else 0.dp,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "dock_item_lift"
-                        )
-                        val itemBg by animateColorAsState(
-                            targetValue = if (isSelected) accentColor.copy(alpha = 0.22f) else Color.Transparent,
-                            animationSpec = tween(220),
-                            label = "dock_item_bg"
-                        )
-                        val contentTint by animateColorAsState(
-                            targetValue = if (isSelected) accentColor else onSurfaceMuted,
-                            animationSpec = tween(220),
-                            label = "dock_item_tint"
-                        )
+                    val itemCount = items.size.coerceAtLeast(1)
+                    val slotWidth = maxWidth / itemCount
+                    val slotWidthPx = with(LocalDensity.current) { slotWidth.toPx() }
+                    val pillShape = RoundedCornerShape(20.dp)
 
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 50.dp)
-                                .padding(horizontal = 2.dp)
-                                .threeDPressTilt(isPressed)
-                                .graphicsLayer {
-                                    translationY = -liftDp.toPx() +
-                                        if (threeDEnabled && isSelected) activeFloatPx else 0f
-                                }
-                                .then(
-                                    if (isSelected) {
-                                        Modifier
-                                            .shadow(
-                                                elevation = 8.dp,
-                                                shape = RoundedCornerShape(18.dp),
-                                                ambientColor = accentColor.copy(alpha = 0.55f),
-                                                spotColor = accentColor.copy(alpha = 0.70f)
-                                            )
-                                            .border(
-                                                width = 1.dp,
-                                                brush = Brush.verticalGradient(
-                                                    colors = listOf(
-                                                        Color.White.copy(alpha = 0.45f),
-                                                        accentColor.copy(alpha = 0.45f)
-                                                    )
-                                                ),
-                                                shape = RoundedCornerShape(18.dp)
-                                            )
-                                    } else {
-                                        Modifier
-                                    }
+                    // Spring-gliding 3D luminous active pill behind the tab icons
+                    Box(
+                        modifier = Modifier
+                            .width(slotWidth)
+                            .height(52.dp)
+                            .padding(horizontal = 3.dp)
+                            .graphicsLayer {
+                                translationX = animatedSlot * slotWidthPx
+                                scaleX = if (threeDEnabled) pillTravelStretch else 1f
+                                translationY = if (threeDEnabled) -1.5.dp.toPx() + activeFloatPx * 0.4f else 0f
+                            }
+                            .shadow(
+                                elevation = 10.dp,
+                                shape = pillShape,
+                                ambientColor = smoothAccent.copy(alpha = 0.55f),
+                                spotColor = smoothAccent.copy(alpha = 0.72f)
+                            )
+                            .clip(pillShape)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        smoothAccent.copy(alpha = if (isLightSurface) 0.26f else 0.30f),
+                                        smoothAccent.copy(alpha = if (isLightSurface) 0.14f else 0.18f)
+                                    )
                                 )
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(itemBg)
-                                .clickable(
-                                    enabled = visible,
-                                    interactionSource = interactionSource,
-                                    indication = null,
-                                    onClick = { onSelect(item.id) }
+                            )
+                            .drawWithContent {
+                                drawContent()
+                                val cr = CornerRadius(20.dp.toPx(), 20.dp.toPx())
+                                // Overhead spherical catch-light on the gliding glass pill
+                                drawRoundRect(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = if (isLightSurface) 0.46f else 0.24f),
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(size.width * 0.5f, size.height * 0.10f),
+                                        radius = size.maxDimension * 0.72f
+                                    ),
+                                    cornerRadius = cr
                                 )
-                                .padding(vertical = 6.dp, horizontal = 2.dp)
-                                .testTag(item.testTag),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                                // Crisp luminous rim bevel around the active pill
+                                drawRoundRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = if (isLightSurface) 0.72f else 0.48f),
+                                            smoothAccent.copy(alpha = 0.48f),
+                                            Color.Black.copy(alpha = if (isLightSurface) 0.08f else 0.22f)
+                                        )
+                                    ),
+                                    cornerRadius = cr,
+                                    style = Stroke(width = 1.15.dp.toPx())
+                                )
+                            }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items.forEach { item ->
+                            val isSelected = item.id == selectedId
+                            val interactionSource = remember { MutableInteractionSource() }
+                            val isPressed by interactionSource.collectIsPressedAsState()
+                            val liftDp by animateDpAsState(
+                                targetValue = if (isSelected) 2.5.dp else 0.dp,
+                                animationSpec = ChronoSpringSpecs.NavIconDp,
+                                label = "dock_item_lift"
+                            )
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (isSelected) 1.13f else 1f,
+                                animationSpec = ChronoSpringSpecs.NavIconFloat,
+                                label = "dock_icon_scale"
+                            )
+                            val contentTint by animateColorAsState(
+                                targetValue = if (isSelected) smoothAccent else onSurfaceMuted,
+                                animationSpec = tween(220),
+                                label = "dock_item_tint"
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .padding(horizontal = 3.dp)
+                                    .threeDPressTilt(isPressed)
+                                    .clip(pillShape)
+                                    .clickable(
+                                        enabled = visible,
+                                        interactionSource = interactionSource,
+                                        indication = ripple(bounded = true, color = smoothAccent),
+                                        onClick = { onSelect(item.id) }
+                                    )
+                                    .padding(vertical = 6.dp, horizontal = 2.dp)
+                                    .testTag(item.testTag),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                    contentDescription = item.label,
-                                    tint = contentTint,
-                                    modifier = Modifier.size(if (isSelected) 22.dp else 20.dp)
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) onSurface else onSurfaceMuted,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier.graphicsLayer {
+                                        translationY = -liftDp.toPx() +
+                                            if (threeDEnabled && isSelected) activeFloatPx * 0.65f else 0f
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                        contentDescription = item.label,
+                                        tint = contentTint,
+                                        modifier = Modifier
+                                            .size(21.dp)
+                                            .graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            }
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) onSurface else onSurfaceMuted,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -844,43 +1189,61 @@ fun ThreeDAutoHideBottomDock(
             }
         }
 
-        // 2. Bottom "Up Bar" trigger anchored at the very bottom — click to pop dock UP or tuck it DOWN
+        // 2. Bottom "Up Bar" trigger anchored at the very bottom — click to spring dock UP or tuck DOWN
         val upBarInteraction = remember { MutableInteractionSource() }
         val upBarPressed by upBarInteraction.collectIsPressedAsState()
         Box(
             modifier = Modifier
-                .widthIn(min = 168.dp, max = 260.dp)
+                .widthIn(min = 172.dp, max = 264.dp)
                 .heightIn(min = 48.dp)
                 .threeDPressTilt(upBarPressed)
                 .shadow(
-                    elevation = if (visible) 14.dp else 10.dp,
+                    elevation = upBarElevation,
                     shape = upBarShape,
-                    ambientColor = accentColor.copy(alpha = 0.60f),
-                    spotColor = accentColor.copy(alpha = 0.78f)
+                    ambientColor = smoothAccent.copy(alpha = if (isLightSurface) 0.42f else 0.62f),
+                    spotColor = smoothAccent.copy(alpha = if (isLightSurface) 0.56f else 0.80f)
                 )
                 .clip(upBarShape)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
                             surfaceColor.copy(alpha = 0.96f),
-                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.98f)
+                            surfaceLower.copy(alpha = 0.98f)
                         )
                     )
                 )
-                .border(
-                    width = 1.25.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.42f),
-                            accentColor.copy(alpha = 0.45f),
-                            Color.Black.copy(alpha = 0.25f)
-                        )
-                    ),
-                    shape = upBarShape
-                )
+                .drawWithContent {
+                    drawContent()
+                    val cr = CornerRadius(size.height / 2f, size.height / 2f)
+                    // Subtle overhead specular dome across the Up-Bar pill
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isLightSurface) 0.34f else 0.16f),
+                                smoothAccent.copy(alpha = 0.08f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.10f),
+                            radius = size.width * 0.62f
+                        ),
+                        cornerRadius = cr
+                    )
+                    // Crisp 3D pill rim bevel
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isLightSurface) 0.72f else 0.44f),
+                                smoothAccent.copy(alpha = 0.46f),
+                                Color.Black.copy(alpha = if (isLightSurface) 0.14f else 0.28f)
+                            )
+                        ),
+                        cornerRadius = cr,
+                        style = Stroke(width = 1.3.dp.toPx())
+                    )
+                }
                 .clickable(
                     interactionSource = upBarInteraction,
-                    indication = null,
+                    indication = ripple(bounded = true, color = smoothAccent),
                     onClick = onToggleUpBar
                 )
                 .padding(horizontal = 18.dp, vertical = 8.dp)
@@ -891,13 +1254,21 @@ fun ThreeDAutoHideBottomDock(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                // Sleek glowing grip pill on top of the up-bar
+                // Spring-breathing glowing grip pill on top of the up-bar
                 Box(
                     modifier = Modifier
-                        .width(34.dp)
+                        .width(gripWidth)
                         .height(3.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(accentColor.copy(alpha = if (visible) 0.95f else 0.72f))
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    smoothAccent.copy(alpha = 0.45f),
+                                    smoothAccent.copy(alpha = if (visible) 1f else 0.82f),
+                                    smoothAccent.copy(alpha = 0.45f)
+                                )
+                            )
+                        )
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -907,7 +1278,7 @@ fun ThreeDAutoHideBottomDock(
                         Icon(
                             imageVector = activeItem.selectedIcon,
                             contentDescription = activeItem.label,
-                            tint = accentColor,
+                            tint = smoothAccent,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -920,9 +1291,9 @@ fun ThreeDAutoHideBottomDock(
                         )
                     }
                     Icon(
-                        imageVector = androidx.compose.material.icons.Icons.Filled.KeyboardArrowUp,
+                        imageVector = Icons.Filled.KeyboardArrowUp,
                         contentDescription = if (visible) "Collapse navigation bar" else "Expand navigation bar",
-                        tint = accentColor,
+                        tint = smoothAccent,
                         modifier = Modifier
                             .size(20.dp)
                             .graphicsLayer { rotationZ = chevronRotation }
@@ -932,4 +1303,3 @@ fun ThreeDAutoHideBottomDock(
         }
     }
 }
-
