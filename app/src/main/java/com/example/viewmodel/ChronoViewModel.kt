@@ -29,6 +29,7 @@ import com.example.data.formatTime12h
 import com.example.data.todayDateKey
 import com.example.export.ImportedScheduleBundle
 import com.example.ui.theme.NamedColorPalette
+import com.example.updater.AutoSyncAndUpdatePreferences
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -200,6 +201,8 @@ class ChronoViewModel(
     val clockSecondsOfDay: StateFlow<Long> = _clockSecondsOfDay.asStateFlow()
 
     val ringingAlert: StateFlow<RingingAlertState?> = TimerAlertController.ringingState
+    val hardwareButtonDismissEnabled: StateFlow<Boolean> = TimerAlertController.hardwareButtonDismissEnabled
+    val persistentScreenAlertEnabled: StateFlow<Boolean> = TimerAlertController.persistentScreenAlertEnabled
 
     data class TimerCompletionCelebration(
         val id: Long,
@@ -220,9 +223,26 @@ class ChronoViewModel(
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     private val _lastSyncStatus = MutableStateFlow(
-        if (isCloudMode) "Cloud sync active" else "Local device storage active (no Gmail)"
+        if (isCloudMode) "Google Cloud Auto-Sync active" else "Local device storage active (no Gmail)"
     )
     val lastSyncStatus: StateFlow<String> = _lastSyncStatus.asStateFlow()
+
+    private val _isAutoSyncing = MutableStateFlow(false)
+    val isAutoSyncing: StateFlow<Boolean> = _isAutoSyncing.asStateFlow()
+
+    private val _cloudSyncIntervalMinutes = MutableStateFlow(
+        AutoSyncAndUpdatePreferences.DEFAULT_CLOUD_SYNC_INTERVAL_MINUTES
+    )
+    val cloudSyncIntervalMinutes: StateFlow<Int> = _cloudSyncIntervalMinutes.asStateFlow()
+
+    private var lastSyncedContentSignature: Int? = null
+    private var lastCloudSyncMillis: Long = 0L
+    private var autoSyncDebounceJob: Job? = null
+
+    private val _lastRescheduleBackup = MutableStateFlow<List<ScheduleItem>>(emptyList())
+    val canUndoMorningReschedule: StateFlow<Boolean> = _lastRescheduleBackup
+        .map { it.isNotEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
 
     private val autoTriggeredSlotKeys = mutableSetOf<String>()
     private val dismissedSlotKeys = mutableSetOf<String>()
@@ -365,6 +385,157 @@ class ChronoViewModel(
             }
         }
         ensureTickerRunning()
+        startContinuousCloudAutoSyncWatchers()
+    }
+
+    private fun startContinuousCloudAutoSyncWatchers() {
+        if (!isCloudMode) return
+
+        // 1. Real-time change watcher: whenever any schedule, tag, alarm, timer, or preference changes,
+        // automatically syncs to Google Cloud (excluding timestamp fields so there is never a loop).
+        viewModelScope.launch {
+            combine(
+                schedulesState,
+                customTagsState,
+                alarmsState,
+                timersState,
+                preferencesState
+            ) { schedulesUi, tagsUi, alarmsUi, timersUi, prefs ->
+                val allLoaded = schedulesUi is UiState.Success &&
+                    tagsUi is UiState.Success &&
+                    alarmsUi is UiState.Success &&
+                    timersUi is UiState.Success
+                if (!allLoaded) {
+                    null
+                } else {
+                    val signature = computeCloudContentSignature(
+                        schedules = (schedulesUi as UiState.Success).data,
+                        tags = (tagsUi as UiState.Success).data,
+                        alarms = (alarmsUi as UiState.Success).data,
+                        timers = (timersUi as UiState.Success).data,
+                        prefs = prefs
+                    )
+                    signature to prefs.autoSyncEnabled
+                }
+            }.collect { state ->
+                if (state == null) return@collect
+                val (signature, autoEnabled) = state
+                if (!autoEnabled) {
+                    lastSyncedContentSignature = signature
+                    _lastSyncStatus.value = "Auto-sync paused (tap Sync Now to back up manually)"
+                    return@collect
+                }
+                val previous = lastSyncedContentSignature
+                lastSyncedContentSignature = signature
+                if (previous == null) {
+                    // Initial verification sync right after loading account data
+                    performCloudSync(reason = "Auto-synced", showSnackbar = false)
+                } else if (previous != signature) {
+                    autoSyncDebounceJob?.cancel()
+                    autoSyncDebounceJob = viewModelScope.launch {
+                        delay(1_200L)
+                        if (preferencesState.value.autoSyncEnabled) {
+                            performCloudSync(reason = "Auto-synced changes", showSnackbar = false)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Always-on periodic heartbeat check while app is active
+        viewModelScope.launch {
+            combine(
+                preferencesState.map { it.autoSyncEnabled },
+                _cloudSyncIntervalMinutes
+            ) { autoEnabled, intervalMinutes ->
+                autoEnabled to intervalMinutes
+            }.flatMapLatest { (autoEnabled, intervalMinutes) ->
+                kotlinx.coroutines.flow.flow {
+                    if (!autoEnabled) return@flow
+                    val intervalMs = AutoSyncAndUpdatePreferences
+                        .normalizeCloudSyncInterval(intervalMinutes) * 60_000L
+                    while (true) {
+                        delay(intervalMs)
+                        emit(Unit)
+                    }
+                }
+            }.collect {
+                if (preferencesState.value.autoSyncEnabled) {
+                    performCloudSync(reason = "Auto-checked & synced", showSnackbar = false)
+                }
+            }
+        }
+    }
+
+    private fun computeCloudContentSignature(
+        schedules: List<ScheduleItem>,
+        tags: List<CustomTag>,
+        alarms: List<AlarmItem>,
+        timers: List<TimerItem>,
+        prefs: AppPreferences
+    ): Int {
+        var result = 17
+        result = 31 * result + schedules.map {
+            listOf(
+                it.id, it.title, it.notes, it.tagId, it.timeMinutes,
+                it.durationMinutes, it.enabled, it.autoAlarm, it.autoTimer,
+                it.sortOrder, it.completedDate, it.permanent
+            )
+        }.hashCode()
+        result = 31 * result + tags.map { listOf(it.id, it.name, it.colorName) }.hashCode()
+        result = 31 * result + alarms.map {
+            listOf(it.id, it.label, it.timeMinutes, it.enabled, it.scheduleId, it.tagId)
+        }.hashCode()
+        result = 31 * result + timers.map {
+            listOf(it.id, it.label, it.durationSeconds, it.groupName, it.scheduleId, it.selectedForBatch)
+        }.hashCode()
+        result = 31 * result + listOf(
+            prefs.collegeColorName, prefs.vacationColorName, prefs.addItemColorName,
+            prefs.alarmsColorName, prefs.timersColorName, prefs.aiColorName,
+            prefs.settingsColorName, prefs.tagsColorName, prefs.autoAlarmEnabled,
+            prefs.autoAlarmLeadMinutes, prefs.autoTimerEnabled, prefs.earlyAlertEnabled,
+            prefs.darkTheme
+        ).hashCode()
+        return result
+    }
+
+    fun setCloudSyncIntervalMinutes(minutes: Int) {
+        val normalized = AutoSyncAndUpdatePreferences.normalizeCloudSyncInterval(minutes)
+        _cloudSyncIntervalMinutes.value = normalized
+    }
+
+    fun checkCloudSyncOnAppActive() {
+        if (!isCloudMode || !preferencesState.value.autoSyncEnabled) return
+        val now = System.currentTimeMillis()
+        if (now - lastCloudSyncMillis < 15_000L) return
+        viewModelScope.launch {
+            performCloudSync(reason = "Auto-synced on resume", showSnackbar = false)
+        }
+    }
+
+    private suspend fun performCloudSync(reason: String, showSnackbar: Boolean) {
+        if (!isCloudMode || _isAutoSyncing.value) return
+        _isAutoSyncing.value = true
+        _lastSyncStatus.value = "Syncing to Google Cloud..."
+        try {
+            repository.triggerCloudBackupSync()
+                .onSuccess {
+                    lastCloudSyncMillis = System.currentTimeMillis()
+                    val time = SimpleDateFormat("hh:mm:ss a", Locale.US).format(Date())
+                    _lastSyncStatus.value = "$reason • $time"
+                    if (showSnackbar) {
+                        postNotice("All schedules, timers, colors & AI history synced to Google Cloud")
+                    }
+                }
+                .onFailure {
+                    _lastSyncStatus.value = "Sync paused (offline cache active — will retry)"
+                    if (showSnackbar) {
+                        postNotice("Saved locally — will auto-sync to Google Cloud when online")
+                    }
+                }
+        } finally {
+            _isAutoSyncing.value = false
+        }
     }
 
     fun consumeSnackbar() {
@@ -575,6 +746,196 @@ class ChronoViewModel(
             repository.deleteAllSchedulesInTag(items)
                 .onSuccess { count -> postNotice("Deleted all $count schedules across all tags") }
                 .onFailure { postNotice("Failed to delete all schedules") }
+        }
+    }
+
+    fun rescheduleMorningSchedules(
+        slots: List<RescheduledSlotPreview>,
+        syncPhoneAlarmsAndTimers: Boolean = true,
+        resetCompletedToday: Boolean = true
+    ) {
+        if (slots.isEmpty()) return
+        val backup = slots.map { it.item }
+        _lastRescheduleBackup.value = backup
+
+        val today = todayDateKey()
+        val rescheduledIds = slots.map { it.item.id }.toSet()
+
+        // Reset today's auto-skip/auto-completed memory for shifted slots so tonight's phone sync runs fresh
+        slots.forEach { slot ->
+            val oldKey = ScheduledMultiTimerPlanner.slotKey(today, slot.item.id, slot.item.timeMinutes)
+            val newKey = ScheduledMultiTimerPlanner.slotKey(today, slot.item.id, slot.newTimeMinutes)
+            autoCompletedScheduleKeys.remove(oldKey)
+            manuallyUncheckedScheduleKeys.remove(oldKey)
+            autoTriggeredSlotKeys.remove(oldKey)
+            dismissedSlotKeys.remove(oldKey)
+            autoCompletedScheduleKeys.remove(newKey)
+            manuallyUncheckedScheduleKeys.remove(newKey)
+            autoTriggeredSlotKeys.remove(newKey)
+            dismissedSlotKeys.remove(newKey)
+        }
+
+        // Stop any stale running/waiting active timers tied to these schedules
+        val staleActiveRuns = _activeTimers.value.filter { it.scheduleId in rescheduledIds }
+        if (staleActiveRuns.isNotEmpty()) {
+            stopAndCancelTimerRuns(staleActiveRuns)
+            _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId in rescheduledIds }
+        }
+        lastStaleTimerSweepSignature = null
+
+        viewModelScope.launch {
+            val prefs = preferencesState.value
+            val customTags = currentCustomTags()
+            val alarmsBySchedule = currentAlarms().groupBy { it.scheduleId }
+            val timersBySchedule = currentTimers().groupBy { it.scheduleId }
+
+            var updatedCount = 0
+            var syncedAlarmCount = 0
+            var syncedTimerCount = 0
+
+            slots.forEach { slot ->
+                val item = slot.item
+                val updateRes = repository.updateScheduleItem(
+                    scheduleId = item.id,
+                    timeMinutes = slot.newTimeMinutes,
+                    durationMinutes = slot.newDurationMinutes,
+                    enabled = true,
+                    completedDate = if (resetCompletedToday) "" else null
+                )
+                if (updateRes.isSuccess) {
+                    updatedCount++
+                    if (syncPhoneAlarmsAndTimers) {
+                        val triggerMin = (slot.newTimeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
+                        val linkedAlarms = alarmsBySchedule[item.id].orEmpty()
+                        if (linkedAlarms.isNotEmpty()) {
+                            linkedAlarms.forEach { alarm ->
+                                repository.updateAlarm(
+                                    alarmId = alarm.id,
+                                    enabled = true,
+                                    timeMinutes = triggerMin,
+                                    label = item.title
+                                ).onSuccess {
+                                    scheduleAlarmIfAllowed(
+                                        alarm.copy(
+                                            enabled = true,
+                                            timeMinutes = triggerMin,
+                                            label = item.title
+                                        )
+                                    )
+                                    syncedAlarmCount++
+                                }
+                            }
+                        } else if (prefs.autoAlarmEnabled && item.autoAlarm) {
+                            repository.addAlarm(
+                                label = item.title,
+                                timeMinutes = triggerMin,
+                                enabled = true,
+                                fromSchedule = true,
+                                scheduleId = item.id,
+                                tagId = item.tagId,
+                                repeatDaily = item.permanent || item.durationHours >= 24L
+                            ).onSuccess { createdAlarm ->
+                                scheduleAlarmIfAllowed(createdAlarm)
+                                syncedAlarmCount++
+                            }
+                        }
+
+                        val newDurSec = (slot.newDurationMinutes * 60L).coerceIn(1L, 86400L)
+                        val linkedTimers = timersBySchedule[item.id].orEmpty()
+                        if (linkedTimers.isNotEmpty()) {
+                            linkedTimers.forEach { timer ->
+                                if (timer.durationSeconds != newDurSec) {
+                                    repository.updateTimerDuration(timer.id, newDurSec)
+                                }
+                                if (!timer.selectedForBatch) {
+                                    repository.updateTimerSelection(timer.id, true)
+                                }
+                                syncedTimerCount++
+                            }
+                        } else if (prefs.autoTimerEnabled && item.autoTimer) {
+                            val canonicalTag = ScheduledMultiTimerPlanner.canonicalTagId(item.tagId, customTags) ?: item.tagId
+                            repository.addTimer(
+                                label = item.title,
+                                durationSeconds = newDurSec,
+                                selectedForBatch = true,
+                                fromSchedule = true,
+                                scheduleId = item.id,
+                                groupName = BuiltInTags.displayName(canonicalTag, customTags)
+                            ).onSuccess {
+                                syncedTimerCount++
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (updatedCount > 0) {
+                syncScheduledTimersWithClock()
+                refreshStatusNotifications()
+                val firstTarget = slots.minByOrNull { it.newTimeMinutes }
+                val firstTimeText = firstTarget?.let { formatTime12h(it.newTimeMinutes) }.orEmpty()
+                val syncDetails = buildList {
+                    if (syncedAlarmCount > 0) add("$syncedAlarmCount alarm(s)")
+                    if (syncedTimerCount > 0) add("$syncedTimerCount timer(s)")
+                }
+                val syncSuffix = if (syncDetails.isNotEmpty()) " • synced ${syncDetails.joinToString(" & ")}" else ""
+                postNotice("Shifted $updatedCount schedule(s) starting $firstTimeText$syncSuffix")
+            } else {
+                postNotice("Could not reschedule selected items")
+            }
+        }
+    }
+
+    fun undoLastMorningReschedule() {
+        val backup = _lastRescheduleBackup.value
+        if (backup.isEmpty()) return
+        _lastRescheduleBackup.value = emptyList()
+        val restoreSlots = backup.map { orig ->
+            RescheduledSlotPreview(
+                item = orig,
+                newTimeMinutes = orig.timeMinutes,
+                newDurationMinutes = orig.durationMinutes,
+                durationAdjusted = true,
+                targetSectionLabel = MorningReschedulePlanner.sectionLabelForTime(orig.timeMinutes)
+            )
+        }
+        viewModelScope.launch {
+            val prefs = preferencesState.value
+            val alarmsBySchedule = currentAlarms().groupBy { it.scheduleId }
+            val timersBySchedule = currentTimers().groupBy { it.scheduleId }
+            var restored = 0
+            restoreSlots.forEach { slot ->
+                val orig = slot.item
+                val res = repository.updateScheduleItem(
+                    scheduleId = orig.id,
+                    timeMinutes = orig.timeMinutes,
+                    durationMinutes = orig.durationMinutes,
+                    enabled = orig.enabled,
+                    completedDate = orig.completedDate
+                )
+                if (res.isSuccess) {
+                    restored++
+                    val triggerMin = (orig.timeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
+                    alarmsBySchedule[orig.id].orEmpty().forEach { alarm ->
+                        repository.updateAlarm(alarm.id, timeMinutes = triggerMin, enabled = orig.enabled)
+                            .onSuccess {
+                                val updated = alarm.copy(timeMinutes = triggerMin, enabled = orig.enabled)
+                                if (updated.enabled) scheduleAlarmIfAllowed(updated)
+                                else alarmScheduler.cancelAlarm(updated.id)
+                            }
+                    }
+                    val origSec = (orig.durationMinutes * 60L).coerceIn(1L, 86400L)
+                    timersBySchedule[orig.id].orEmpty().forEach { timer ->
+                        repository.updateTimerDuration(timer.id, origSec)
+                    }
+                }
+            }
+            if (restored > 0) {
+                lastStaleTimerSweepSignature = null
+                syncScheduledTimersWithClock()
+                refreshStatusNotifications()
+                postNotice("Restored $restored schedule(s) to original morning times")
+            }
         }
     }
 
@@ -800,6 +1161,24 @@ class ChronoViewModel(
 
     fun canScheduleExactAlarms(): Boolean = alarmScheduler.canScheduleExactAlarms()
     fun openExactAlarmSettings() = alarmScheduler.openExactAlarmSettings()
+    fun canUseFullScreenIntent(): Boolean = alarmScheduler.canUseFullScreenIntent()
+    fun openFullScreenIntentSettings() = alarmScheduler.openFullScreenIntentSettings()
+
+    fun setHardwareButtonDismissEnabled(enabled: Boolean) {
+        alarmScheduler.setHardwareButtonDismissEnabled(enabled)
+        postNotice(
+            if (enabled) "Volume Down/Up will now stop ringing and clear alerts"
+            else "Hardware volume buttons won't dismiss alerts"
+        )
+    }
+
+    fun setPersistentScreenAlertEnabled(enabled: Boolean) {
+        alarmScheduler.setPersistentScreenAlertEnabled(enabled)
+        postNotice(
+            if (enabled) "Alerts will pop on screen and stay pinned until dismissed"
+            else "Persistent on-screen alert popup disabled"
+        )
+    }
 
     fun testGentleEarlyAlert() {
         val nextEvent = currentSchedules().firstOrNull { it.enabled }
@@ -1928,6 +2307,14 @@ class ChronoViewModel(
         if (updates.isEmpty()) return
         viewModelScope.launch {
             repository.updatePreferencesFields(updates)
+                .onSuccess {
+                    if (autoSyncEnabled == true && isCloudMode) {
+                        performCloudSync(reason = "Auto-sync enabled", showSnackbar = true)
+                    } else if (autoSyncEnabled == false && isCloudMode) {
+                        _lastSyncStatus.value = "Auto-sync paused (tap Sync Now to back up manually)"
+                        postNotice("Google Cloud auto-sync paused")
+                    }
+                }
                 .onFailure { postNotice("Failed to save preference") }
         }
     }
@@ -1938,17 +2325,7 @@ class ChronoViewModel(
             return
         }
         viewModelScope.launch {
-            _lastSyncStatus.value = "Syncing to cloud..."
-            repository.triggerCloudBackupSync()
-                .onSuccess {
-                    val time = SimpleDateFormat("hh:mm a", Locale.US).format(Date())
-                    _lastSyncStatus.value = "Backed up & synced at $time"
-                    postNotice("All schedules, timers, colors & AI history backed up to Google Cloud")
-                }
-                .onFailure {
-                    _lastSyncStatus.value = "Sync paused (offline cache active)"
-                    postNotice("Saved locally — will auto-sync when online")
-                }
+            performCloudSync(reason = "Backed up & synced", showSnackbar = true)
         }
     }
 

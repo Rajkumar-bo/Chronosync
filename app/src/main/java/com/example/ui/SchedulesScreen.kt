@@ -52,6 +52,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
@@ -117,6 +119,8 @@ import com.example.data.formatTime12h
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
+import com.example.viewmodel.MorningReschedulePlanner
+import com.example.viewmodel.RescheduledSlotPreview
 import com.example.viewmodel.ScheduledMultiTimerPlanner
 import com.example.viewmodel.TagSuggestionUiState
 import kotlinx.coroutines.delay
@@ -156,6 +160,13 @@ fun SchedulesScreen(
     onDeleteSelected: (List<ScheduleItem>) -> Unit = {},
     onDeleteAllInTag: (String, String) -> Unit,
     onDeleteAllEverywhere: () -> Unit = {},
+    canUndoMorningReschedule: Boolean = false,
+    onRescheduleMorningSchedules: (
+        slots: List<RescheduledSlotPreview>,
+        syncPhoneAlarmsAndTimers: Boolean,
+        resetCompletedToday: Boolean
+    ) -> Unit = { _, _, _ -> },
+    onUndoLastMorningReschedule: () -> Unit = {},
     onSetAlarmFromSchedule: (ScheduleItem) -> Unit,
     onSetTimerFromSchedule: (ScheduleItem) -> Unit,
     onOpenTagMultiTimer: (String) -> Unit = {},
@@ -230,6 +241,8 @@ fun SchedulesScreen(
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedScheduleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDeleteSelectedConfirm by remember { mutableStateOf(false) }
+    var showMorningRescheduleSheet by remember { mutableStateOf(false) }
+    var reschedulePreselectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isScheduleBarExpanded by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(selectedTagId) {
@@ -298,6 +311,12 @@ fun SchedulesScreen(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
+                        .threeDDepthCard(
+                            accentColor = activeSectionColor,
+                            cornerRadius = 18.dp,
+                            elevation = 10.dp,
+                            specularSweep = true
+                        )
                         .alpha(if (isViewingInactiveTag) 0.72f else 1f)
                         .testTag("expand_schedule_bar_button")
                 ) {
@@ -438,12 +457,13 @@ fun SchedulesScreen(
             exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(220)) + fadeOut(tween(150))
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Dynamic Section Hero Banner
+                // Dynamic 3D Section Hero Banner
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                         .alpha(if (isViewingInactiveTag) 0.72f else 1f)
+                        .threeDHeroSlab(accentColor = activeSectionColor, cornerRadius = 24.dp)
                         .clip(RoundedCornerShape(24.dp))
                         .background(
                             Brush.linearGradient(
@@ -1025,6 +1045,102 @@ fun SchedulesScreen(
                             }
                         }
                     } else {
+                        val morningCandidates = MorningReschedulePlanner.morningCandidates(filteredItems)
+                        val morningSittingCount = morningCandidates.count { MorningReschedulePlanner.isSittingSchedule(it) }
+                        if (morningCandidates.isNotEmpty() || canUndoMorningReschedule) {
+                            item(key = "morning_reschedule_banner") {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = activeSectionColor.copy(alpha = 0.11f),
+                                    border = BorderStroke(1.dp, activeSectionColor.copy(alpha = 0.32f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .threeDDepthCard(
+                                            accentColor = activeSectionColor,
+                                            cornerRadius = 18.dp,
+                                            elevation = 10.dp,
+                                            specularSweep = true
+                                        )
+                                        .testTag("morning_reschedule_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        ThreeDOrbIconBadge(
+                                            icon = Icons.Filled.ScheduleSend,
+                                            tint = activeSectionColor,
+                                            contentDescription = null,
+                                            size = 38.dp,
+                                            iconSize = 18.dp
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (morningSittingCount > 0) {
+                                                    "Skipped Morning Sitting? ($morningSittingCount)"
+                                                } else if (morningCandidates.isNotEmpty()) {
+                                                    "Morning Schedules (${morningCandidates.size})"
+                                                } else {
+                                                    "Morning Shifted to Eve/Night"
+                                                },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (morningCandidates.isNotEmpty()) {
+                                                    "Shift to Evening/Night with 30m health pacing & phone sync"
+                                                } else {
+                                                    "Undo if you want your original morning slots back"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (canUndoMorningReschedule) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        haptics.tick()
+                                                        onUndoLastMorningReschedule()
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                    modifier = Modifier.testTag("undo_morning_reschedule_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Restore,
+                                                        contentDescription = "Undo last morning shift",
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Undo", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                            if (morningCandidates.isNotEmpty()) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        haptics.tick()
+                                                        reschedulePreselectedIds = emptySet()
+                                                        showMorningRescheduleSheet = true
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                    modifier = Modifier.testTag("open_morning_reschedule_button")
+                                                ) {
+                                                    Text("Shift", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         item(key = "schedule_bulk_delete_controls") {
                             val selectedVisibleItems = displayedItems.filter { it.id in selectedScheduleIds }
                             if (isSelectionMode) {
@@ -1039,6 +1155,13 @@ fun SchedulesScreen(
                                             emptySet()
                                         } else {
                                             allIds
+                                        }
+                                    },
+                                    onRescheduleSelected = {
+                                        if (selectedVisibleItems.isNotEmpty()) {
+                                            haptics.tick()
+                                            reschedulePreselectedIds = selectedVisibleItems.map { it.id }.toSet()
+                                            showMorningRescheduleSheet = true
                                         }
                                     },
                                     onDeleteSelected = {
@@ -1210,6 +1333,20 @@ fun SchedulesScreen(
                             color = NamedColorPalette.onColorFor(sectionColors.addItem)
                         )
                     }
+                    OutlinedButton(
+                        onClick = {
+                            showCustomHubDialog = false
+                            reschedulePreselectedIds = emptySet()
+                            showMorningRescheduleSheet = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hub_morning_reschedule_button")
+                    ) {
+                        Icon(Icons.Filled.ScheduleSend, contentDescription = null, tint = activeSectionColor)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Shift Morning Sitting → Evening/Night")
+                    }
                 }
             },
             confirmButton = {
@@ -1353,6 +1490,25 @@ fun SchedulesScreen(
                 haptics.confirm()
                 onCreateCustomTag(name, colorName, permanent, durationHours)
                 showCreateTagSheet = false
+            }
+        )
+    }
+
+    // Health-Wise Morning Sitting Reschedule Sheet
+    if (showMorningRescheduleSheet) {
+        MorningRescheduleSheet(
+            activeTagName = activeTagName,
+            tagSchedules = filteredItems,
+            preselectedIds = reschedulePreselectedIds,
+            accentColor = activeSectionColor,
+            onDismiss = {
+                showMorningRescheduleSheet = false
+                reschedulePreselectedIds = emptySet()
+            },
+            onApplyReschedule = { slots, syncPhone, resetDone ->
+                isSelectionMode = false
+                selectedScheduleIds = emptySet()
+                onRescheduleMorningSchedules(slots, syncPhone, resetDone)
             }
         )
     }
@@ -1501,6 +1657,18 @@ private fun ScheduleItemCard(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(cardAlpha)
+            .threeDDepthCard(
+                accentColor = when {
+                    isSelected -> MaterialTheme.colorScheme.error
+                    isRunningNow -> completedGreen
+                    completedToday -> completedGreen
+                    else -> effectiveAccent
+                },
+                cornerRadius = 20.dp,
+                elevation = if (isRunningNow) 14.dp else 9.dp,
+                floating = isRunningNow,
+                specularSweep = isRunningNow
+            )
             .border(
                 width = when {
                     isSelected -> 2.dp

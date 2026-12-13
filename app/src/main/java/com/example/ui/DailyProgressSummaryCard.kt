@@ -103,9 +103,16 @@ fun DailyProgressSummaryCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = modifier
             .fillMaxWidth()
+            .threeDDepthCard(
+                accentColor = completeColor,
+                cornerRadius = 22.dp,
+                elevation = 12.dp,
+                floating = true,
+                specularSweep = true
+            )
             .border(
                 width = 1.dp,
-                color = completeColor.copy(alpha = 0.35f),
+                color = completeColor.copy(alpha = 0.38f),
                 shape = RoundedCornerShape(22.dp)
             )
             .testTag("daily_progress_summary_card")
@@ -117,7 +124,7 @@ fun DailyProgressSummaryCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Native Compose Radial Donut Visualization
+            // Native Compose 3D Radial Donut Visualization
             Box(
                 modifier = Modifier
                     .size(106.dp)
@@ -147,19 +154,30 @@ fun DailyProgressSummaryCard(
                             y = center.y + (outerRadius * sin(angleRad)).toFloat()
                         )
                         drawLine(
-                            color = if (isMajor) completeColor.copy(alpha = 0.55f) else tickColor,
+                            color = if (isMajor) completeColor.copy(alpha = 0.6f) else tickColor,
                             start = start,
                             end = end,
-                            strokeWidth = if (isMajor) 1.6.dp.toPx() else 1.dp.toPx(),
+                            strokeWidth = if (isMajor) 1.8.dp.toPx() else 1.dp.toPx(),
                             cap = StrokeCap.Round
                         )
                     }
 
-                    // Donut arc track & animated completion sweep
+                    // Donut arc track & 3D extruded animated completion sweep
                     val ringInset = 11.dp.toPx()
-                    val strokeWidth = 10.dp.toPx()
+                    val strokeWidth = 10.5.dp.toPx()
                     val arcTopLeft = Offset(ringInset, ringInset)
                     val arcSize = Size(diameter - ringInset * 2f, diameter - ringInset * 2f)
+
+                    // Extruded 3D track shadow
+                    drawArc(
+                        color = Color.Black.copy(alpha = 0.28f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = arcTopLeft + Offset(0f, 2.5.dp.toPx()),
+                        size = arcSize,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                    )
 
                     drawArc(
                         color = trackColor,
@@ -173,6 +191,17 @@ fun DailyProgressSummaryCard(
 
                     if (animatedRatio > 0.005f) {
                         val sweep = (animatedRatio * 360f).coerceIn(4f, 360f)
+                        // Outer glow bloom
+                        drawArc(
+                            color = completeColor.copy(alpha = 0.24f),
+                            startAngle = -90f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokeWidth * 1.45f, cap = StrokeCap.Round)
+                        )
+                        // Main 3D arc
                         drawArc(
                             brush = Brush.sweepGradient(
                                 colors = listOf(
@@ -188,6 +217,16 @@ fun DailyProgressSummaryCard(
                             topLeft = arcTopLeft,
                             size = arcSize,
                             style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                        )
+                        // Glossy 3D specular highlight ridge
+                        drawArc(
+                            color = Color.White.copy(alpha = 0.42f),
+                            startAngle = -90f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = arcTopLeft + Offset(0f, -0.8.dp.toPx()),
+                            size = arcSize,
+                            style = Stroke(width = strokeWidth * 0.25f, cap = StrokeCap.Round)
                         )
                     }
                 }

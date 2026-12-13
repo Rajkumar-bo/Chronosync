@@ -715,6 +715,29 @@ class ChronoRepository(
         }
     }
 
+    override suspend fun updateTimerDuration(timerId: String, durationSeconds: Long): Result<Unit> {
+        var docPath = "users/unknown/timers/$timerId"
+        return try {
+            val uid = requireUserId()
+            require(timerId.isNotBlank())
+            val safeSeconds = durationSeconds.coerceIn(1L, 86400L)
+            val docRef = userRoot(uid).collection("timers").document(timerId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "durationSeconds" to safeSeconds,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     override suspend fun deleteTimer(timerId: String): Result<Unit> {
         var docPath = "users/unknown/timers/$timerId"
         return try {

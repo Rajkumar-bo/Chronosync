@@ -74,6 +74,7 @@ interface ChronoDataSource {
         groupName: String = ""
     ): Result<String>
     suspend fun updateTimerSelection(timerId: String, selectedForBatch: Boolean): Result<Unit>
+    suspend fun updateTimerDuration(timerId: String, durationSeconds: Long): Result<Unit>
     suspend fun deleteTimer(timerId: String): Result<Unit>
 
     suspend fun ensurePreferencesDocument(): Result<Unit>

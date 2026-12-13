@@ -121,12 +121,13 @@ fun AiCustomizerScreen(
     val sessions = (sessionsState as? UiState.Success)?.data.orEmpty()
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // AI Studio Banner with generated artwork + History & New Chat controls
+        // AI Studio 3D Hero Banner with generated artwork + History & New Chat controls
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .height(118.dp)
+                .threeDHeroSlab(accentColor = aiAccent, cornerRadius = 24.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .border(1.dp, aiAccent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
         ) {

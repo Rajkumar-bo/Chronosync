@@ -12,8 +12,10 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -25,8 +27,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -35,14 +35,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -50,9 +52,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -62,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,13 +75,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -95,6 +99,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.alarm.AlarmScheduler
 import com.example.alarm.NotificationPermissionHelper
+import com.example.analytics.AnalyticsHistoryStore
+import com.example.analytics.DailyAnalyticsRecord
 import com.example.data.AiCustomizerService
 import com.example.data.AiProviderStore
 import com.example.data.BuiltInTags
@@ -102,6 +108,7 @@ import com.example.data.ChronoRepository
 import com.example.data.GuestModeCache
 import com.example.data.LocalChronoRepository
 import com.example.data.UiState
+import com.example.data.todayDateKey
 import com.example.export.ChronoExporter
 import com.example.export.ChronoImporter
 import com.example.export.ExportFormat
@@ -116,6 +123,9 @@ import com.example.ui.theme.ChronoSyncTheme
 import com.example.ui.theme.NamedColorPalette
 import com.example.ui.theme.SectionColorScheme
 import com.example.ui.theme.ThemePreferenceCache
+import com.example.updater.AutoSyncAndUpdatePreferences
+import com.example.updater.DevUpdater
+import com.example.updater.GitHubUpdateCheckResult
 import com.example.viewmodel.ChronoViewModel
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -128,7 +138,8 @@ private enum class MainTab(
     val testTagName: String
 ) {
     SCHEDULES("Schedules", Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_schedules"),
-    CLOCK("Alarms & Timers", Icons.Filled.Alarm, Icons.Outlined.Alarm, "nav_clock"),
+    CLOCK("Clock", Icons.Filled.Alarm, Icons.Outlined.Alarm, "nav_clock"),
+    ANALYTICS("Analytics", Icons.Filled.BarChart, Icons.Outlined.BarChart, "nav_analytics"),
     AI("AI Studio", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
     SETTINGS("Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 }
@@ -303,21 +314,182 @@ private fun AuthenticatedChronoWorkspace(
     val selectedTimerTagId by viewModel.selectedTimerTagId.collectAsStateWithLifecycle()
     val clockSecondsOfDay by viewModel.clockSecondsOfDay.collectAsStateWithLifecycle()
     val ringingAlert by viewModel.ringingAlert.collectAsStateWithLifecycle()
+    val hardwareButtonDismissEnabled by viewModel.hardwareButtonDismissEnabled.collectAsStateWithLifecycle()
+    val persistentScreenAlertEnabled by viewModel.persistentScreenAlertEnabled.collectAsStateWithLifecycle()
     val timerCompletionCelebration by viewModel.timerCompletionCelebration.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val lastSyncStatus by viewModel.lastSyncStatus.collectAsStateWithLifecycle()
+    val isAutoSyncing by viewModel.isAutoSyncing.collectAsStateWithLifecycle()
+    val cloudSyncIntervalMinutes by viewModel.cloudSyncIntervalMinutes.collectAsStateWithLifecycle()
+    val canUndoMorningReschedule by viewModel.canUndoMorningReschedule.collectAsStateWithLifecycle()
+
+    // Initialize saved Google Cloud Auto-Sync check interval & honor pending Guest -> Google auto-sync request
+    LaunchedEffect(context, isGuestMode) {
+        val savedInterval = AutoSyncAndUpdatePreferences.loadCloudSyncIntervalMinutes(context)
+        viewModel.setCloudSyncIntervalMinutes(savedInterval)
+        if (!isGuestMode && AutoSyncAndUpdatePreferences.consumePendingEnableSyncAfterSignIn(context)) {
+            viewModel.updateAutomationSettings(autoSyncEnabled = true)
+        }
+    }
+
+    // Automatic GitHub Workflow App Update Checker state
+    val (localVersionCode, localVersionName) = remember(context) {
+        DevUpdater.getInstalledVersionInfo(context)
+    }
+    var githubAutoUpdateEnabled by remember {
+        mutableStateOf(AutoSyncAndUpdatePreferences.loadGitHubAutoCheckEnabled(context))
+    }
+    var githubCheckIntervalMinutes by remember {
+        mutableIntStateOf(AutoSyncAndUpdatePreferences.loadGitHubCheckIntervalMinutes(context))
+    }
+    var dismissedUpdateVersionCode by remember {
+        mutableIntStateOf(AutoSyncAndUpdatePreferences.loadDismissedUpdateVersionCode(context))
+    }
+    var isCheckingGitHubUpdate by remember { mutableStateOf(false) }
+    var isInstallingGitHubUpdate by remember { mutableStateOf(false) }
+    var githubUpdateResult by remember { mutableStateOf<GitHubUpdateCheckResult?>(null) }
+    var githubUpdateStatusMessage by remember {
+        mutableStateOf(
+            if (githubAutoUpdateEnabled) "Auto-checks GitHub workflow for new builds"
+            else "Auto-check paused — tap Check Now to inspect GitHub workflow"
+        )
+    }
+
+    fun runGitHubWorkflowUpdateCheck(manual: Boolean) {
+        if (isCheckingGitHubUpdate || isInstallingGitHubUpdate) return
+        scope.launch {
+            isCheckingGitHubUpdate = true
+            if (manual) {
+                githubUpdateStatusMessage = "Checking GitHub workflow (${DevUpdater.REPO_SLUG})..."
+            }
+            try {
+                val result = DevUpdater.checkForWorkflowUpdate(
+                    localVersionCode = localVersionCode,
+                    localVersionName = localVersionName
+                )
+                githubUpdateResult = result
+                githubUpdateStatusMessage = result.statusMessage
+                AutoSyncAndUpdatePreferences.saveGitHubLastCheckedAt(context, result.checkedAtMillis)
+                if (manual) {
+                    viewModel.showNotice(result.statusMessage)
+                }
+            } catch (_: Exception) {
+                if (manual) {
+                    githubUpdateStatusMessage = "GitHub workflow check failed — check internet connection"
+                    viewModel.showNotice("Could not reach GitHub workflow right now")
+                }
+            } finally {
+                isCheckingGitHubUpdate = false
+            }
+        }
+    }
+
+    fun installLatestGitHubUpdate() {
+        val remote = githubUpdateResult?.remoteBuild ?: return
+        if (isInstallingGitHubUpdate) return
+        scope.launch {
+            isInstallingGitHubUpdate = true
+            githubUpdateStatusMessage = "Downloading ${remote.versionName.ifBlank { "v${remote.versionCode}" }}..."
+            try {
+                val apk = DevUpdater.downloadApk(context, remote.assetName)
+                if (apk != null) {
+                    githubUpdateStatusMessage = "Attempting install for ${remote.versionName}..."
+                    val installedSilently = DevUpdater.trySilentShizukuInstall(context, apk)
+                    if (!installedSilently) {
+                        githubUpdateStatusMessage = "Opening Android installer for ${remote.versionName}..."
+                        DevUpdater.launchSystemInstaller(context, apk)
+                    }
+                } else {
+                    githubUpdateStatusMessage = "APK download failed — tap View Workflow to download manually"
+                    viewModel.showNotice("APK download failed — try again or open GitHub Releases")
+                }
+            } catch (_: Exception) {
+                githubUpdateStatusMessage = "Update install failed"
+                viewModel.showNotice("Could not launch installer for update")
+            } finally {
+                isInstallingGitHubUpdate = false
+            }
+        }
+    }
+
+    // Automatic GitHub Workflow background check on app launch & periodic interval while active
+    LaunchedEffect(githubAutoUpdateEnabled, githubCheckIntervalMinutes) {
+        if (!githubAutoUpdateEnabled) return@LaunchedEffect
+        val lastChecked = AutoSyncAndUpdatePreferences.loadGitHubLastCheckedAt(context)
+        if (AutoSyncAndUpdatePreferences.shouldAutoCheckNow(
+                autoCheckEnabled = true,
+                lastCheckedAtMillis = lastChecked,
+                intervalMinutes = githubCheckIntervalMinutes,
+                nowMillis = System.currentTimeMillis()
+            )
+        ) {
+            runGitHubWorkflowUpdateCheck(manual = false)
+        }
+        val intervalMs = AutoSyncAndUpdatePreferences.normalizeGitHubInterval(githubCheckIntervalMinutes) * 60_000L
+        while (true) {
+            delay(intervalMs)
+            runGitHubWorkflowUpdateCheck(manual = false)
+        }
+    }
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.SCHEDULES) }
     var selectedTagId by rememberSaveable { mutableStateOf(BuiltInTags.COLLEGE) }
     var clockSubTab by rememberSaveable { mutableIntStateOf(0) }
-    var bottomBarExpanded by rememberSaveable { mutableStateOf(false) }
+    var bottomBarAutoHideSeconds by remember {
+        mutableIntStateOf(UiMotionPreferences.loadAutoHideSeconds(context))
+    }
+    var threeDAnimationsEnabled by remember {
+        mutableStateOf(UiMotionPreferences.loadThreeDEnabled(context))
+    }
+    // Navigation bar sits directly ABOVE the bottom Up-Bar; starts tucked down cleanly and pops up when clicked
+    var bottomBarVisible by remember { mutableStateOf(bottomBarAutoHideSeconds <= 0) }
+    var dockRevealToken by remember { mutableIntStateOf(0) }
     val haptics = rememberChronoHaptics()
+
+    // Daily local analytics history synced automatically whenever schedules change
+    var analyticsHistory by remember(currentUserId) {
+        mutableStateOf<Map<String, DailyAnalyticsRecord>>(
+            AnalyticsHistoryStore.load(context, currentUserId)
+        )
+    }
+    LaunchedEffect(schedulesState, currentUserId) {
+        val currentSchedules = (schedulesState as? UiState.Success)?.data ?: return@LaunchedEffect
+        analyticsHistory = AnalyticsHistoryStore.recordSnapshot(
+            context = context,
+            userId = currentUserId,
+            dateKey = todayDateKey(),
+            schedules = currentSchedules
+        )
+    }
+
+    val revealBottomDock: () -> Unit = {
+        bottomBarVisible = true
+        dockRevealToken++
+    }
+
+    val toggleBottomUpBar: () -> Unit = {
+        haptics.tick()
+        if (bottomBarVisible) {
+            bottomBarVisible = false
+        } else {
+            bottomBarVisible = true
+            dockRevealToken++
+        }
+    }
+
+    LaunchedEffect(bottomBarVisible, dockRevealToken, bottomBarAutoHideSeconds) {
+        if (bottomBarVisible && bottomBarAutoHideSeconds > 0) {
+            delay(bottomBarAutoHideSeconds * 1000L)
+            bottomBarVisible = false
+        }
+    }
 
     val bottomBarNestedScroll = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y < -12f && bottomBarExpanded) {
-                    bottomBarExpanded = false
+                // Smoothly fold the expanded nav bar back into the bottom section while scrolling down
+                if (available.y < -12f && bottomBarVisible && bottomBarAutoHideSeconds > 0) {
+                    bottomBarVisible = false
                 }
                 return Offset.Zero
             }
@@ -336,25 +508,42 @@ private fun AuthenticatedChronoWorkspace(
     var canScheduleExactAlarms by remember {
         mutableStateOf(viewModel.canScheduleExactAlarms())
     }
+    var canUseFullScreenIntent by remember {
+        mutableStateOf(viewModel.canUseFullScreenIntent())
+    }
     var notificationsPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
     var showNotificationRationaleDialog by remember { mutableStateOf(false) }
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingPreviewEarlyAlert by remember { mutableStateOf(false) }
     var hasAutoPromptedNotifications by rememberSaveable { mutableStateOf(false) }
 
-    // Re-check Notification & Exact Alarm permissions whenever user returns from Android Settings
-    DisposableEffect(lifecycleOwner, context) {
+    // Re-check permissions, run Google Cloud Auto-Sync check, and check GitHub workflow updates on resume
+    DisposableEffect(lifecycleOwner, context, githubAutoUpdateEnabled, githubCheckIntervalMinutes) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val nowGranted = NotificationPermissionHelper.isNotificationPermissionGranted(context)
                 val wasGranted = notificationsGranted
                 notificationsGranted = nowGranted
                 canScheduleExactAlarms = viewModel.canScheduleExactAlarms()
+                canUseFullScreenIntent = viewModel.canUseFullScreenIntent()
                 if (nowGranted) {
                     notificationsPermanentlyDenied = false
                     if (!wasGranted) {
                         viewModel.refreshStatusNotifications()
                     }
+                }
+                // Continuous Google Cloud Auto-Sync check whenever returning to app
+                viewModel.checkCloudSyncOnAppActive()
+
+                // Automatic GitHub Workflow check whenever interval has elapsed
+                if (AutoSyncAndUpdatePreferences.shouldAutoCheckNow(
+                        autoCheckEnabled = githubAutoUpdateEnabled,
+                        lastCheckedAtMillis = AutoSyncAndUpdatePreferences.loadGitHubLastCheckedAt(context),
+                        intervalMinutes = githubCheckIntervalMinutes,
+                        nowMillis = System.currentTimeMillis()
+                    )
+                ) {
+                    runGitHubWorkflowUpdateCheck(manual = false)
                 }
             }
         }
@@ -662,6 +851,7 @@ private fun AuthenticatedChronoWorkspace(
             else -> sectionColorScheme.tags
         }
         MainTab.CLOCK -> if (clockSubTab == 0) sectionColorScheme.alarms else sectionColorScheme.timers
+        MainTab.ANALYTICS -> sectionColorScheme.college
         MainTab.AI -> sectionColorScheme.ai
         MainTab.SETTINGS -> sectionColorScheme.settings
     }
@@ -686,185 +876,95 @@ private fun AuthenticatedChronoWorkspace(
         sectionColors = sectionColorScheme,
         activeAccent = currentAccent
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useNavigationRail = maxWidth >= 600.dp
+        CompositionLocalProvider(LocalThreeDEnabled provides threeDAnimationsEnabled) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize()
+            ) {
+                val useNavigationRail = maxWidth >= 600.dp
 
-            Scaffold(
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                bottomBar = {
-                    if (!useNavigationRail) {
-                        AnimatedContent(
-                            targetState = bottomBarExpanded,
-                            transitionSpec = {
-                                (fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 })
-                                    .togetherWith(
-                                        fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 }
-                                    )
-                                    .using(SizeTransform(clip = false))
-                            },
-                            label = "bottom_bar_visibility"
-                        ) { expanded ->
-                            if (expanded) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    // Compact hide handle above NavigationBar
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Surface(
-                                            onClick = {
-                                                haptics.tick()
-                                                bottomBarExpanded = false
-                                            },
-                                            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainer,
-                                            tonalElevation = 3.dp,
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("hide_bottom_bar_button")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.KeyboardArrowDown,
-                                                    contentDescription = "Hide navigation bar",
-                                                    tint = currentAccent,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Hide Menu",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                    }
+                // Volumetric 3D Animated Background Stage
+                ThreeDAmbientStage(
+                    accentColor = currentAccent,
+                    darkTheme = activeDarkTheme,
+                    modifier = Modifier.fillMaxSize()
+                )
 
-                                    NavigationBar {
-                                        MainTab.entries.forEach { tab ->
-                                            val isSelected = currentTab == tab
-                                            NavigationBarItem(
-                                                selected = isSelected,
-                                                onClick = {
-                                                    haptics.tick()
-                                                    currentTab = tab
-                                                    bottomBarExpanded = false
-                                                },
-                                                modifier = Modifier.testTag(tab.testTagName),
-                                                icon = {
-                                                    Icon(
-                                                        imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                                        contentDescription = tab.label
-                                                    )
-                                                },
-                                                label = { Text(tab.label) },
-                                                colors = NavigationBarItemDefaults.colors(
-                                                    selectedIconColor = currentAccent,
-                                                    selectedTextColor = currentAccent,
-                                                    indicatorColor = currentAccent.copy(alpha = 0.16f)
-                                                )
-                                            )
-                                        }
-                                    }
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = {
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier.padding(
+                                bottom = when {
+                                    useNavigationRail -> 8.dp
+                                    bottomBarVisible -> 136.dp
+                                    else -> 64.dp
                                 }
-                            } else {
-                                // Show-on-tap compact floating pill for NavigationBar
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .navigationBarsPadding()
-                                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Surface(
+                            )
+                        )
+                    }
+                ) { innerPadding ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .nestedScroll(bottomBarNestedScroll)
+                    ) {
+                        if (useNavigationRail) {
+                            NavigationRail(
+                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                            ) {
+                                MainTab.entries.forEach { tab ->
+                                    val isSelected = currentTab == tab
+                                    NavigationRailItem(
+                                        selected = isSelected,
                                         onClick = {
                                             haptics.tick()
-                                            bottomBarExpanded = true
+                                            currentTab = tab
                                         },
-                                        shape = RoundedCornerShape(24.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        tonalElevation = 4.dp,
-                                        shadowElevation = 3.dp,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("show_bottom_bar_pill")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
+                                        modifier = Modifier.testTag(tab.testTagName),
+                                        icon = {
                                             Icon(
-                                                imageVector = currentTab.selectedIcon,
-                                                contentDescription = null,
-                                                tint = currentAccent,
-                                                modifier = Modifier.size(18.dp)
+                                                imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = tab.label
                                             )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = currentTab.label,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Icon(
-                                                imageVector = Icons.Filled.KeyboardArrowUp,
-                                                contentDescription = "Show navigation bar",
-                                                tint = currentAccent,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
+                                        },
+                                        label = { Text(tab.label) }
+                                    )
                                 }
                             }
                         }
-                    }
-                }
-            ) { innerPadding ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .nestedScroll(bottomBarNestedScroll)
-                ) {
-                    if (useNavigationRail) {
-                        NavigationRail {
-                            MainTab.entries.forEach { tab ->
-                                val isSelected = currentTab == tab
-                                NavigationRailItem(
-                                    selected = isSelected,
-                                    onClick = { currentTab = tab },
-                                    modifier = Modifier.testTag(tab.testTagName),
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.label
-                                        )
-                                    },
-                                    label = { Text(tab.label) }
-                                )
-                            }
-                        }
-                    }
 
-                    Box(modifier = Modifier.weight(1f)) {
-                        val runningSessionTagId = autoStartTagId?.takeIf { it.isNotBlank() }
-                            ?: activeTimers.firstOrNull { !it.finished && it.running && it.tagId.isNotBlank() }?.tagId
-                        val activeRunningScheduleIds = remember(activeTimers) {
-                            activeTimers
-                                .filter { !it.finished && it.running && it.scheduleId.isNotBlank() }
-                                .map { it.scheduleId }
-                                .toSet()
-                        }
-                        when (currentTab) {
-                            MainTab.SCHEDULES -> SchedulesScreen(
+                        Box(modifier = Modifier.weight(1f)) {
+                            val runningSessionTagId = autoStartTagId?.takeIf { it.isNotBlank() }
+                                ?: activeTimers.firstOrNull { !it.finished && it.running && it.tagId.isNotBlank() }?.tagId
+                            val activeRunningScheduleIds = remember(activeTimers) {
+                                activeTimers
+                                    .filter { !it.finished && it.running && it.scheduleId.isNotBlank() }
+                                    .map { it.scheduleId }
+                                    .toSet()
+                            }
+                            AnimatedContent(
+                                targetState = currentTab,
+                                transitionSpec = {
+                                    val forward = targetState.ordinal >= initialState.ordinal
+                                    val slideEnter = if (forward) { w: Int -> w / 6 } else { w: Int -> -w / 6 }
+                                    val slideExit = if (forward) { w: Int -> -w / 8 } else { w: Int -> w / 8 }
+                                    (fadeIn(tween(240)) +
+                                        scaleIn(initialScale = 0.94f, animationSpec = tween(260)) +
+                                        slideInHorizontally(tween(260), initialOffsetX = slideEnter))
+                                        .togetherWith(
+                                            fadeOut(tween(180)) +
+                                                scaleOut(targetScale = 0.95f, animationSpec = tween(200)) +
+                                                slideOutHorizontally(tween(200), targetOffsetX = slideExit)
+                                        )
+                                        .using(SizeTransform(clip = false))
+                                },
+                                label = "three_d_tab_stage"
+                            ) { activeTab ->
+                                when (activeTab) {
+                                    MainTab.SCHEDULES -> SchedulesScreen(
                                 selectedTagId = selectedTagId,
                                 onSelectTag = { selectedTagId = it },
                                 schedulesState = schedulesState,
@@ -882,6 +982,9 @@ private fun AuthenticatedChronoWorkspace(
                                 onDeleteSelected = viewModel::deleteSelectedScheduleItems,
                                 onDeleteAllInTag = viewModel::deleteAllSchedulesForTag,
                                 onDeleteAllEverywhere = viewModel::deleteAllSchedulesAcrossAllTags,
+                                canUndoMorningReschedule = canUndoMorningReschedule,
+                                onRescheduleMorningSchedules = viewModel::rescheduleMorningSchedules,
+                                onUndoLastMorningReschedule = viewModel::undoLastMorningReschedule,
                                 onSetAlarmFromSchedule = viewModel::setAlarmFromSchedule,
                                 onSetTimerFromSchedule = { item ->
                                     viewModel.selectTimerTag(item.tagId)
@@ -910,7 +1013,11 @@ private fun AuthenticatedChronoWorkspace(
                                 onCreateSuggestedCustomTag = viewModel::createSuggestedCustomTag,
                                 darkTheme = activeDarkTheme,
                                 onToggleTheme = handleToggleTheme,
-                                onScrollDownHideBars = { bottomBarExpanded = false }
+                                onScrollDownHideBars = {
+                                    if (bottomBarAutoHideSeconds > 0) {
+                                        bottomBarVisible = false
+                                    }
+                                }
                             )
 
                             MainTab.CLOCK -> ClockScreen(
@@ -1049,8 +1156,28 @@ private fun AuthenticatedChronoWorkspace(
                                         viewModel.testGentleEarlyAlert()
                                     }
                                 },
+                                hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
+                                persistentScreenAlertEnabled = persistentScreenAlertEnabled,
+                                canUseFullScreenIntent = canUseFullScreenIntent,
+                                onToggleHardwareButtonDismiss = viewModel::setHardwareButtonDismissEnabled,
+                                onTogglePersistentScreenAlert = viewModel::setPersistentScreenAlertEnabled,
+                                onOpenFullScreenIntentSettings = viewModel::openFullScreenIntentSettings,
                                 darkTheme = activeDarkTheme,
                                 onToggleTheme = handleToggleTheme
+                            )
+
+                            MainTab.ANALYTICS -> AnalyticsDashboardScreen(
+                                schedulesState = schedulesState,
+                                customTagsState = customTagsState,
+                                activeTimers = activeTimers,
+                                historyByDate = analyticsHistory,
+                                darkTheme = activeDarkTheme,
+                                onToggleTheme = handleToggleTheme,
+                                onToggleScheduleCompletedToday = viewModel::toggleScheduleCompletedToday,
+                                onGoToSchedules = {
+                                    haptics.tick()
+                                    currentTab = MainTab.SCHEDULES
+                                }
                             )
 
                             MainTab.AI -> AiCustomizerScreen(
@@ -1079,6 +1206,16 @@ private fun AuthenticatedChronoWorkspace(
                                 userEmail = userEmail,
                                 preferences = preferences,
                                 lastSyncStatus = lastSyncStatus,
+                                isAutoSyncing = isAutoSyncing,
+                                cloudSyncIntervalMinutes = cloudSyncIntervalMinutes,
+                                onChangeCloudSyncIntervalMinutes = { mins ->
+                                    val normalized = AutoSyncAndUpdatePreferences.normalizeCloudSyncInterval(mins)
+                                    AutoSyncAndUpdatePreferences.saveCloudSyncIntervalMinutes(context, normalized)
+                                    viewModel.setCloudSyncIntervalMinutes(normalized)
+                                    viewModel.showNotice(
+                                        "Google Cloud Auto-Sync checks on every change + every ${AutoSyncAndUpdatePreferences.formatIntervalLabel(normalized)}"
+                                    )
+                                },
                                 onUpdateSectionColorByName = viewModel::updateSectionColorByName,
                                 onResetAllColors = viewModel::resetAllSectionColors,
                                 onToggleAutoSync = { enabled ->
@@ -1153,9 +1290,65 @@ private fun AuthenticatedChronoWorkspace(
                                     showExportDialog = true
                                 },
                                 aiProviderSummary = aiProviderConfig.activeDisplaySummary(),
-                                onOpenAiProviderSetup = { showAiProviderSheet = true }
+                                onOpenAiProviderSetup = { showAiProviderSheet = true },
+                                hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
+                                persistentScreenAlertEnabled = persistentScreenAlertEnabled,
+                                canUseFullScreenIntent = canUseFullScreenIntent,
+                                onToggleHardwareButtonDismiss = viewModel::setHardwareButtonDismissEnabled,
+                                onTogglePersistentScreenAlert = viewModel::setPersistentScreenAlertEnabled,
+                                onOpenFullScreenIntentSettings = viewModel::openFullScreenIntentSettings,
+                                bottomBarAutoHideSeconds = bottomBarAutoHideSeconds,
+                                threeDAnimationsEnabled = threeDAnimationsEnabled,
+                                onChangeBottomBarAutoHideSeconds = { sec ->
+                                    val normalized = UiMotionPreferences.normalizeAutoHideSeconds(sec)
+                                    bottomBarAutoHideSeconds = normalized
+                                    UiMotionPreferences.saveAutoHideSeconds(context, normalized)
+                                    revealBottomDock()
+                                    viewModel.showNotice(
+                                        if (normalized <= 0) "Bottom navigation bar will stay open above the Up-Bar"
+                                        else "Bottom navigation bar folds down after ${normalized}s — tap the bottom Up-Bar to bring it up"
+                                    )
+                                },
+                                onToggleThreeDAnimations = { enabled ->
+                                    threeDAnimationsEnabled = enabled
+                                    UiMotionPreferences.saveThreeDEnabled(context, enabled)
+                                    viewModel.showNotice(
+                                        if (enabled) "3D animated visuals enabled"
+                                        else "Flat minimal visuals enabled"
+                                    )
+                                },
+                                githubAutoUpdateEnabled = githubAutoUpdateEnabled,
+                                githubCheckIntervalMinutes = githubCheckIntervalMinutes,
+                                isCheckingGitHubUpdate = isCheckingGitHubUpdate,
+                                isInstallingGitHubUpdate = isInstallingGitHubUpdate,
+                                githubUpdateResult = githubUpdateResult,
+                                githubUpdateStatusMessage = githubUpdateStatusMessage,
+                                localVersionCode = localVersionCode,
+                                localVersionName = localVersionName,
+                                onToggleGitHubAutoUpdate = { enabled ->
+                                    githubAutoUpdateEnabled = enabled
+                                    AutoSyncAndUpdatePreferences.saveGitHubAutoCheckEnabled(context, enabled)
+                                    if (enabled) {
+                                        viewModel.showNotice("Auto-check for GitHub workflow updates enabled")
+                                        runGitHubWorkflowUpdateCheck(manual = false)
+                                    } else {
+                                        githubUpdateStatusMessage = "Auto-check paused — tap Check Now anytime"
+                                        viewModel.showNotice("GitHub workflow auto-update check paused")
+                                    }
+                                },
+                                onChangeGitHubCheckIntervalMinutes = { mins ->
+                                    val normalized = AutoSyncAndUpdatePreferences.normalizeGitHubInterval(mins)
+                                    githubCheckIntervalMinutes = normalized
+                                    AutoSyncAndUpdatePreferences.saveGitHubCheckIntervalMinutes(context, normalized)
+                                    viewModel.showNotice(
+                                        "GitHub workflow auto-check set to every ${AutoSyncAndUpdatePreferences.formatIntervalLabel(normalized)}"
+                                    )
+                                },
+                                onCheckGitHubUpdateNow = { runGitHubWorkflowUpdateCheck(manual = true) },
+                                onInstallGitHubUpdateNow = { installLatestGitHubUpdate() }
                             )
-                        }
+                                }
+                            }
 
                         timerCompletionCelebration?.let { celebration ->
                             SubtleConfettiOverlay(
@@ -1168,15 +1361,116 @@ private fun AuthenticatedChronoWorkspace(
                             )
                         }
 
-                        ringingAlert?.let { activeRing ->
+                        // Global 3D GitHub Workflow Update Available Banner (shown when no ringing alert is active)
+                        val availableRemote = githubUpdateResult?.takeIf { it.updateAvailable }?.remoteBuild
+                        if (ringingAlert == null &&
+                            availableRemote != null &&
+                            availableRemote.versionCode > dismissedUpdateVersionCode
+                        ) {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
                                 shadowElevation = 10.dp,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .threeDDepthCard(
+                                        accentColor = MaterialTheme.colorScheme.secondary,
+                                        cornerRadius = 18.dp,
+                                        elevation = 12.dp,
+                                        specularSweep = true
+                                    )
+                                    .testTag("global_github_update_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SystemUpdate,
+                                        contentDescription = "App update available",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "New GitHub Build Ready",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Text(
+                                            text = "${availableRemote.versionName.ifBlank { "v${availableRemote.versionCode}" }} (v${availableRemote.versionCode}) from workflow",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            haptics.confirm()
+                                            installLatestGitHubUpdate()
+                                        },
+                                        enabled = !isInstallingGitHubUpdate,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.secondary,
+                                            contentColor = MaterialTheme.colorScheme.onSecondary
+                                        ),
+                                        modifier = Modifier.testTag("global_update_install_button")
+                                    ) {
+                                        Text(if (isInstallingGitHubUpdate) "Updating..." else "Update")
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            dismissedUpdateVersionCode = availableRemote.versionCode
+                                            AutoSyncAndUpdatePreferences.saveDismissedUpdateVersionCode(
+                                                context,
+                                                availableRemote.versionCode
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("global_update_dismiss_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Dismiss update notice",
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        ringingAlert?.let { activeRing ->
+                            val isRingingNow = activeRing.isAudioRinging
+                            val bannerContainerColor = if (isRingingNow) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer
+                            }
+                            val bannerContentColor = if (isRingingNow) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = bannerContainerColor,
+                                shadowElevation = 10.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .threeDDepthCard(
+                                        accentColor = if (isRingingNow) MaterialTheme.colorScheme.error else currentAccent,
+                                        cornerRadius = 18.dp,
+                                        elevation = 14.dp,
+                                        floating = true,
+                                        specularSweep = true
+                                    )
                                     .testTag("global_stop_ringing_banner")
                             ) {
                                 Row(
@@ -1188,26 +1482,52 @@ private fun AuthenticatedChronoWorkspace(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.NotificationsActive,
-                                        contentDescription = "Ringing alert",
-                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        contentDescription = "Alert banner",
+                                        tint = bannerContentColor,
                                         modifier = Modifier.size(24.dp)
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = when {
-                                                activeRing.isTimer && activeRing.alertId.startsWith("start_") -> "Timer Started!"
-                                                activeRing.isTimer -> "Timer Finished!"
-                                                else -> "Alarm Ringing!"
+                                                activeRing.isTimer && activeRing.alertId.startsWith("start_") && isRingingNow ->
+                                                    "Timer Started!"
+                                                activeRing.isTimer && activeRing.alertId.startsWith("start_") ->
+                                                    "Timer Started • Pinned"
+                                                activeRing.isTimer && isRingingNow ->
+                                                    "Timer Finished!"
+                                                activeRing.isTimer ->
+                                                    "Timer Finished • Pinned"
+                                                isRingingNow ->
+                                                    "Alarm Ringing!"
+                                                else ->
+                                                    "Alarm Alert • Pinned"
                                             },
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                            color = bannerContentColor
                                         )
                                         Text(
                                             text = activeRing.label,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.88f),
+                                            color = bannerContentColor.copy(alpha = 0.9f),
                                             maxLines = 1
                                         )
+                                        val hintText = when {
+                                            hardwareButtonDismissEnabled && isRingingNow ->
+                                                "Tap Stop or press Volume Down to cancel"
+                                            hardwareButtonDismissEnabled ->
+                                                "Pinned until removed — or press Volume Down"
+                                            !isRingingNow ->
+                                                "Pinned on screen until you tap Remove"
+                                            else -> ""
+                                        }
+                                        if (hintText.isNotEmpty()) {
+                                            Text(
+                                                text = hintText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = bannerContentColor.copy(alpha = 0.78f),
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                     Button(
                                         onClick = {
@@ -1215,8 +1535,16 @@ private fun AuthenticatedChronoWorkspace(
                                             viewModel.stopRingingAlert()
                                         },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.error,
-                                            contentColor = MaterialTheme.colorScheme.onError
+                                            containerColor = if (isRingingNow) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            contentColor = if (isRingingNow) {
+                                                MaterialTheme.colorScheme.onError
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            }
                                         ),
                                         modifier = Modifier.testTag("stop_ringing_button")
                                     ) {
@@ -1226,15 +1554,54 @@ private fun AuthenticatedChronoWorkspace(
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Stop", maxLines = 1, softWrap = false)
+                                        Text(
+                                            text = if (isRingingNow) "Stop" else "Remove",
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
+
+                // Two-tier 3D Bottom Navigation: expandable 3D Navigation Bar sits directly ABOVE the Bottom Up-Bar
+                if (!useNavigationRail) {
+                    val dockItems = remember {
+                        MainTab.entries.map { tab ->
+                            DockNavItem(
+                                id = tab.name,
+                                label = tab.label,
+                                selectedIcon = tab.selectedIcon,
+                                unselectedIcon = tab.unselectedIcon,
+                                testTag = tab.testTagName
+                            )
+                        }
+                    }
+                    ThreeDAutoHideBottomDock(
+                        visible = bottomBarVisible,
+                        revealToken = dockRevealToken,
+                        autoHideSeconds = bottomBarAutoHideSeconds,
+                        items = dockItems,
+                        selectedId = currentTab.name,
+                        accentColor = currentAccent,
+                        onSelect = { selectedId ->
+                            haptics.tick()
+                            val chosen = MainTab.entries.firstOrNull { it.name == selectedId } ?: return@ThreeDAutoHideBottomDock
+                            currentTab = chosen
+                            if (bottomBarAutoHideSeconds > 0) {
+                                // Smoothly fold back down into the bottom section after selecting a tab
+                                bottomBarVisible = false
+                            }
+                        },
+                        onToggleUpBar = toggleBottomUpBar,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
             }
         }
+    }
 
         if (showAiProviderSheet) {
             AiProviderSetupSheet(

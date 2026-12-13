@@ -2,11 +2,13 @@ package com.example
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.NotificationManagerCompat
 import androidx.credentials.CredentialManager
+import com.example.alarm.AlarmAlertActivity
 import com.example.alarm.ChronoAlarmReceiver
 import com.example.alarm.TimerAlertController
 import com.example.firebase.GoogleSignInClient
@@ -15,9 +17,13 @@ import com.example.ui.ChronoSyncRootApp
 
 class MainActivity : ComponentActivity() {
     private lateinit var signInClient: GoogleSignInClient
+    private var lastAlertDismissKeyTimeMs: Long = 0L
+    private var lastAlertDismissKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        TimerAlertController.initPreferences(this)
 
         // Immediately stop any active alarm/timer ringtone & vibration if opened from the alert notification
         handleAlertStopIntent(intent)
@@ -51,6 +57,33 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleAlertStopIntent(intent)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (TimerAlertController.isHardwareButtonDismissEnabled(this) &&
+            AlarmAlertActivity.isAlertCancelKeyCode(event.keyCode)
+        ) {
+            val activeAlert = TimerAlertController.ringingState.value
+            if (event.action == KeyEvent.ACTION_DOWN && activeAlert != null) {
+                if (event.repeatCount == 0) {
+                    lastAlertDismissKeyTimeMs = System.currentTimeMillis()
+                    lastAlertDismissKeyCode = event.keyCode
+                    TimerAlertController.stopRinging(
+                        context = this,
+                        cancelNotification = true,
+                        stopService = true
+                    )
+                }
+                return true
+            }
+            if (event.action == KeyEvent.ACTION_UP &&
+                event.keyCode == lastAlertDismissKeyCode &&
+                (System.currentTimeMillis() - lastAlertDismissKeyTimeMs) < 1_000L
+            ) {
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun handleAlertStopIntent(intent: Intent?) {

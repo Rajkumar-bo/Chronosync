@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoMode
@@ -153,6 +154,12 @@ fun ClockScreen(
     onTurnOffOtherTagsScheduledTimers: () -> Unit,
     onToggleEarlyAlert: (Boolean) -> Unit,
     onTestEarlyAlert: () -> Unit,
+    hardwareButtonDismissEnabled: Boolean = true,
+    persistentScreenAlertEnabled: Boolean = true,
+    canUseFullScreenIntent: Boolean = true,
+    onToggleHardwareButtonDismiss: (Boolean) -> Unit = {},
+    onTogglePersistentScreenAlert: (Boolean) -> Unit = {},
+    onOpenFullScreenIntentSettings: () -> Unit = {},
     darkTheme: Boolean,
     onToggleTheme: (Boolean) -> Unit
 ) {
@@ -178,11 +185,12 @@ fun ClockScreen(
     val schedules = (schedulesState as? UiState.Success)?.data.orEmpty()
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Segmented Header Banner
+        // Segmented 3D Hero Header Banner
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
+                .threeDHeroSlab(accentColor = activeAccent, cornerRadius = 24.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(
                     Brush.linearGradient(
@@ -387,7 +395,13 @@ fun ClockScreen(
                 onDeleteAllAlarms = onDeleteAllAlarms,
                 onUpdateAutoAlarmPrefs = onUpdateAutoAlarmPrefs,
                 onToggleEarlyAlert = onToggleEarlyAlert,
-                onTestEarlyAlert = onTestEarlyAlert
+                onTestEarlyAlert = onTestEarlyAlert,
+                hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
+                persistentScreenAlertEnabled = persistentScreenAlertEnabled,
+                canUseFullScreenIntent = canUseFullScreenIntent,
+                onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
+                onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
+                onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings
             )
         } else {
             TimersTabContent(
@@ -424,7 +438,13 @@ fun ClockScreen(
                 onSetAutoStartForTag = onSetAutoStartForTag,
                 onSelectExclusiveActiveTag = onSelectExclusiveActiveTag,
                 onToggleIsolateOtherTags = onToggleIsolateOtherTags,
-                onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers
+                onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers,
+                hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
+                persistentScreenAlertEnabled = persistentScreenAlertEnabled,
+                canUseFullScreenIntent = canUseFullScreenIntent,
+                onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
+                onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
+                onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings
             )
         }
     }
@@ -571,7 +591,13 @@ private fun AlarmsTabContent(
     onDeleteAllAlarms: () -> Unit,
     onUpdateAutoAlarmPrefs: (enabled: Boolean?, leadMinutes: Long?) -> Unit,
     onToggleEarlyAlert: (Boolean) -> Unit,
-    onTestEarlyAlert: () -> Unit
+    onTestEarlyAlert: () -> Unit,
+    hardwareButtonDismissEnabled: Boolean,
+    persistentScreenAlertEnabled: Boolean,
+    canUseFullScreenIntent: Boolean,
+    onToggleHardwareButtonDismiss: (Boolean) -> Unit,
+    onTogglePersistentScreenAlert: (Boolean) -> Unit,
+    onOpenFullScreenIntentSettings: () -> Unit
 ) {
     val allAlarms = (alarmsState as? UiState.Success)?.data.orEmpty()
     val isolatedTag = if (isolateOtherTags) autoStartTagId?.takeIf { it.isNotBlank() } else null
@@ -621,6 +647,27 @@ private fun AlarmsTabContent(
             )
         }
 
+        // Quick Stop (Volume Down) & Immediate Persistent Screen Alert Controls
+        item {
+            QuickStopAndAlertControlsCard(
+                accentColor = accentColor,
+                hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
+                persistentScreenAlertEnabled = persistentScreenAlertEnabled,
+                canUseFullScreenIntent = canUseFullScreenIntent,
+                onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
+                onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
+                onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings
+            )
+        }
+
+        // Custom Audio Synthesizer & Haptic Vibration Pattern Studio
+        item {
+            AudioSynthStudioCard(
+                accentColor = accentColor,
+                initiallyExpanded = false
+            )
+        }
+
         // Gentle 10-Min Early Alerts Card
         item {
             Card(
@@ -628,6 +675,7 @@ private fun AlarmsTabContent(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .threeDDepthCard(accentColor = accentColor, cornerRadius = 20.dp, elevation = 10.dp)
                     .border(1.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
             ) {
                 Column(
@@ -724,6 +772,7 @@ private fun AlarmsTabContent(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .threeDDepthCard(accentColor = accentColor, cornerRadius = 20.dp, elevation = 10.dp)
                     .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -974,6 +1023,11 @@ private fun AlarmsTabContent(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .threeDDepthCard(
+                                    accentColor = if (isSelected) MaterialTheme.colorScheme.error else accentColor,
+                                    cornerRadius = 18.dp,
+                                    elevation = if (alarm.enabled) 10.dp else 6.dp
+                                )
                                 .then(
                                     if (isSelected) {
                                         Modifier.border(
@@ -1200,7 +1254,13 @@ private fun TimersTabContent(
     onSetAutoStartForTag: (tagId: String?, enabled: Boolean) -> Unit,
     onSelectExclusiveActiveTag: (String?) -> Unit,
     onToggleIsolateOtherTags: (Boolean) -> Unit,
-    onTurnOffOtherTagsScheduledTimers: () -> Unit
+    onTurnOffOtherTagsScheduledTimers: () -> Unit,
+    hardwareButtonDismissEnabled: Boolean,
+    persistentScreenAlertEnabled: Boolean,
+    canUseFullScreenIntent: Boolean,
+    onToggleHardwareButtonDismiss: (Boolean) -> Unit,
+    onTogglePersistentScreenAlert: (Boolean) -> Unit,
+    onOpenFullScreenIntentSettings: () -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
     var showDeleteSelectedTimersConfirm by remember { mutableStateOf(false) }
@@ -1524,6 +1584,13 @@ private fun TimersTabContent(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .threeDDepthCard(
+                            accentColor = borderColor,
+                            cornerRadius = 20.dp,
+                            elevation = if (isThisRunRinging || run.running) 14.dp else 9.dp,
+                            floating = run.running && !run.finished,
+                            specularSweep = isThisRunRinging || (run.running && !run.finished)
+                        )
                         .border(
                             width = if (isThisRunRinging) 2.dp else 1.5.dp,
                             color = borderColor,
@@ -1713,6 +1780,7 @@ private fun TimersTabContent(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .threeDDepthCard(accentColor = accentColor, cornerRadius = 20.dp, elevation = 11.dp)
                     .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2186,13 +2254,35 @@ private fun TimersTabContent(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (ringingAlert != null) "Stop Ringing & Vibration" else "Test Ring & Vibration",
+                            text = when {
+                                ringingAlert?.isAudioRinging == true -> "Stop Ringing & Vibration"
+                                ringingAlert != null -> "Dismiss Pinned Alert"
+                                else -> "Test Ring & Vibration"
+                            },
                             maxLines = 1,
                             softWrap = false
                         )
                     }
+
+                    QuickStopAndAlertControlsCard(
+                        accentColor = accentColor,
+                        hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
+                        persistentScreenAlertEnabled = persistentScreenAlertEnabled,
+                        canUseFullScreenIntent = canUseFullScreenIntent,
+                        onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
+                        onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
+                        onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings
+                    )
                 }
             }
+        }
+
+        // Custom Audio Synthesizer & Haptic Vibration Pattern Studio (Expanded in Multi-Timer Tab)
+        item {
+            AudioSynthStudioCard(
+                accentColor = accentColor,
+                initiallyExpanded = true
+            )
         }
 
         item {
@@ -2623,6 +2713,7 @@ private fun SingleActiveTagFocusCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier
             .fillMaxWidth()
+            .threeDDepthCard(accentColor = accentColor, cornerRadius = 20.dp, elevation = 11.dp, specularSweep = activeTagName != null)
             .border(
                 width = 1.5.dp,
                 color = if (activeTagName != null) accentColor.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant,
@@ -2935,3 +3026,131 @@ private fun AddTimerDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
+
+@Composable
+internal fun QuickStopAndAlertControlsCard(
+    accentColor: Color,
+    hardwareButtonDismissEnabled: Boolean,
+    persistentScreenAlertEnabled: Boolean,
+    canUseFullScreenIntent: Boolean,
+    onToggleHardwareButtonDismiss: (Boolean) -> Unit,
+    onTogglePersistentScreenAlert: (Boolean) -> Unit,
+    onOpenFullScreenIntentSettings: () -> Unit
+) {
+    val haptics = rememberChronoHaptics()
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier
+            .fillMaxWidth()
+            .threeDDepthCard(accentColor = accentColor, cornerRadius = 18.dp, elevation = 10.dp)
+            .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeDown,
+                        contentDescription = null,
+                        tint = accentColor
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "Volume Button Stops Alert",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "Click Volume Down (or Up) to stop ringing and clear the alert immediately",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = hardwareButtonDismissEnabled,
+                    onCheckedChange = {
+                        haptics.toggle(it)
+                        onToggleHardwareButtonDismiss(it)
+                    },
+                    modifier = Modifier.testTag("hardware_button_dismiss_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = accentColor,
+                        checkedThumbColor = NamedColorPalette.onColorFor(accentColor)
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.NotificationsActive,
+                        contentDescription = null,
+                        tint = accentColor
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "Pin Alert On Screen",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "Pop alert out right when timers/alarms fire and keep it visible until removed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = persistentScreenAlertEnabled,
+                    onCheckedChange = {
+                        haptics.toggle(it)
+                        onTogglePersistentScreenAlert(it)
+                    },
+                    modifier = Modifier.testTag("persistent_screen_alert_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = accentColor,
+                        checkedThumbColor = NamedColorPalette.onColorFor(accentColor)
+                    )
+                )
+            }
+
+            if (persistentScreenAlertEnabled && !canUseFullScreenIntent) {
+                TextButton(
+                    onClick = {
+                        haptics.confirm()
+                        onOpenFullScreenIntentSettings()
+                    },
+                    modifier = Modifier.testTag("allow_fullscreen_intent_button")
+                ) {
+                    Text(
+                        text = "Allow Full-Screen Popups when phone is locked",
+                        color = accentColor
+                    )
+                }
+            }
+        }
+    }
+}
+

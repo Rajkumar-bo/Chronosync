@@ -1,9 +1,11 @@
 package com.example.alarm
 
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.AlarmClock
 import android.provider.Settings
@@ -26,8 +28,15 @@ private const val EARLY_ALERT_LEAD_MINUTES = 10L
 
 class AlarmScheduler(private val context: Context) {
 
+    init {
+        TimerAlertController.initPreferences(context)
+    }
+
     private val alarmManager: AlarmManager? =
         context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+
+    private val notificationManager: NotificationManager? =
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
 
     private val trackingPrefs =
         context.getSharedPreferences(PREFS_EARLY_ALERTS, Context.MODE_PRIVATE)
@@ -54,6 +63,36 @@ class AlarmScheduler(private val context: Context) {
                 Log.w(TAG, "Unable to open exact alarm settings", e)
             }
         }
+    }
+
+    fun canUseFullScreenIntent(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            notificationManager?.canUseFullScreenIntent() == true
+        } else {
+            true
+        }
+    }
+
+    fun openFullScreenIntentSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to open full-screen intent settings", e)
+            }
+        }
+    }
+
+    fun setHardwareButtonDismissEnabled(enabled: Boolean) {
+        TimerAlertController.setHardwareButtonDismissEnabled(context, enabled)
+    }
+
+    fun setPersistentScreenAlertEnabled(enabled: Boolean) {
+        TimerAlertController.setPersistentScreenAlertEnabled(context, enabled)
     }
 
     fun scheduleAlarm(alarm: AlarmItem) {

@@ -170,11 +170,12 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Hero Card with generated art
+            // 3D Hero Card with generated art
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(210.dp)
+                    .threeDHeroSlab(accentColor = Color(0xFF38BDF8), cornerRadius = 28.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .border(
                         width = 1.dp,

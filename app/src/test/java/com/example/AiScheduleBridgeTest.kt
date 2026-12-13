@@ -394,6 +394,13 @@ private class FakeChronoDataSource : ChronoDataSource {
 
     override suspend fun updateTimerSelection(timerId: String, selectedForBatch: Boolean): Result<Unit> = Result.success(Unit)
 
+    override suspend fun updateTimerDuration(timerId: String, durationSeconds: Long): Result<Unit> {
+        timers.value = timers.value.map {
+            if (it.id == timerId) it.copy(durationSeconds = durationSeconds) else it
+        }
+        return Result.success(Unit)
+    }
+
     override suspend fun deleteTimer(timerId: String): Result<Unit> {
         timers.value = timers.value.filterNot { it.id == timerId }
         return Result.success(Unit)

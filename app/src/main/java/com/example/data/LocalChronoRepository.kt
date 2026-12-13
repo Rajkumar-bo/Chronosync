@@ -436,6 +436,20 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
             }
         }
 
+    override suspend fun updateTimerDuration(timerId: String, durationSeconds: Long): Result<Unit> =
+        writeMutex.withLock {
+            runCatching {
+                require(timerId.isNotBlank())
+                val safeSeconds = durationSeconds.coerceIn(1L, 86400L)
+                val now = Timestamp(Date())
+                timersFlow.value = timersFlow.value.map { timer ->
+                    if (timer.id != timerId) timer
+                    else timer.copy(durationSeconds = safeSeconds, updatedAt = now)
+                }
+                persistToDisk()
+            }
+        }
+
     override suspend fun deleteTimer(timerId: String): Result<Unit> = writeMutex.withLock {
         runCatching {
             require(timerId.isNotBlank())

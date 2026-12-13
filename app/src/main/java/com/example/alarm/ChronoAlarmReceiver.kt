@@ -425,16 +425,40 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
             title: String,
             body: String,
             isTimer: Boolean,
-            ongoing: Boolean = false
+            ongoing: Boolean = false,
+            alertId: String = "",
+            isAudioRinging: Boolean = true
         ): Notification {
             ensureChannel(context)
+            val persistentEnabled = TimerAlertController.isPersistentScreenAlertEnabled(context)
 
-            val openIntent = Intent(context, MainActivity::class.java).apply {
+            val fullScreenAlertIntent = Intent(context, AlarmAlertActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NO_USER_ACTION or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(EXTRA_STOP_RINGING_ON_OPEN, true)
-                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+                putExtra(AlarmAlertActivity.EXTRA_ALERT_ID, alertId)
+                putExtra(AlarmAlertActivity.EXTRA_TITLE, title)
+                putExtra(AlarmAlertActivity.EXTRA_BODY, body)
+                putExtra(AlarmAlertActivity.EXTRA_IS_TIMER, isTimer)
+                putExtra(AlarmAlertActivity.EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val fullScreenPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId + 707,
+                fullScreenAlertIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val openIntent = if (persistentEnabled) {
+                fullScreenAlertIntent
+            } else {
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(EXTRA_STOP_RINGING_ON_OPEN, true)
+                    putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+                }
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
@@ -456,7 +480,10 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
 
             val smallIcon = if (isTimer) R.drawable.ic_notif_timer else R.drawable.ic_notif_alarm
             val accentColor = if (isTimer) COLOR_TIMER_ACCENT else COLOR_ALARM_ACCENT
-            return NotificationCompat.Builder(context, CHANNEL_ID)
+            val effectiveOngoing = ongoing || persistentEnabled
+            val actionLabel = if (isAudioRinging) "Stop & Dismiss" else "Remove Alert"
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(smallIcon)
                 .setColor(accentColor)
                 .setContentTitle(title)
@@ -465,17 +492,22 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setOngoing(ongoing)
-                .setAutoCancel(!ongoing)
-                .setOnlyAlertOnce(true)
+                .setOngoing(effectiveOngoing)
+                .setAutoCancel(!effectiveOngoing)
+                .setOnlyAlertOnce(false)
                 .setDeleteIntent(stopPendingIntent)
                 .setContentIntent(pendingIntent)
                 .addAction(
                     android.R.drawable.ic_menu_close_clear_cancel,
-                    "Stop Ringing",
+                    actionLabel,
                     stopPendingIntent
                 )
-                .build()
+
+            if (persistentEnabled && isAudioRinging) {
+                builder.setFullScreenIntent(fullScreenPendingIntent, true)
+            }
+
+            return builder.build()
         }
 
         fun postAlertNotification(
@@ -483,7 +515,9 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
             notificationId: Int,
             label: String,
             isTimer: Boolean,
-            titleOverride: String? = null
+            titleOverride: String? = null,
+            alertId: String = "",
+            ongoing: Boolean = false
         ) {
             ensureChannel(context)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -503,11 +537,53 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 title = title,
                 body = label,
                 isTimer = isTimer,
-                ongoing = false
+                ongoing = ongoing,
+                alertId = alertId,
+                isAudioRinging = true
             )
 
             try {
                 NotificationManagerCompat.from(context).notify(notificationId, notification)
+            } catch (_: SecurityException) {
+                // Gracefully skip if notification permission revoked
+            }
+        }
+
+        fun postPinnedPersistentAlertNotification(
+            context: Context,
+            state: RingingAlertState
+        ) {
+            ensureChannel(context)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+
+            val title = state.notificationTitle.takeIf { it.isNotBlank() }
+                ?: when {
+                    state.isTimer && state.alertId.startsWith("start_") -> "Timer Started (Pinned)"
+                    state.isTimer -> "Timer Finished (Pinned)"
+                    else -> "ChronoSync Alarm (Pinned)"
+                }
+            val body = state.notificationBody.takeIf { it.isNotBlank() } ?: state.label
+
+            val notification = buildAlertNotification(
+                context = context,
+                notificationId = state.notificationId,
+                title = title,
+                body = "$body • Tap Remove Alert when done",
+                isTimer = state.isTimer,
+                ongoing = true,
+                alertId = state.alertId,
+                isAudioRinging = false
+            )
+
+            try {
+                NotificationManagerCompat.from(context).notify(state.notificationId, notification)
             } catch (_: SecurityException) {
                 // Gracefully skip if notification permission revoked
             }

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +45,8 @@ fun BulkSelectionActionBar(
     accentColor: Color,
     onSelectAllToggle: () -> Unit,
     onDeleteSelected: () -> Unit,
+    onRescheduleSelected: (() -> Unit)? = null,
+    rescheduleLabel: String = "Shift",
     onCancel: (() -> Unit)? = null,
     testTagPrefix: String = "bulk_select",
     modifier: Modifier = Modifier
@@ -56,7 +59,7 @@ fun BulkSelectionActionBar(
             .fillMaxWidth()
             .border(
                 width = 1.dp,
-                color = if (selectedCount > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else accentColor.copy(alpha = 0.35f),
+                color = if (selectedCount > 0) accentColor.copy(alpha = 0.45f) else accentColor.copy(alpha = 0.35f),
                 shape = RoundedCornerShape(16.dp)
             )
             .testTag("${testTagPrefix}_bar")
@@ -64,9 +67,9 @@ fun BulkSelectionActionBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (onCancel != null) {
                 IconButton(
@@ -81,7 +84,7 @@ fun BulkSelectionActionBar(
             }
 
             Text(
-                text = if (selectedCount > 0) "$selectedCount selected" else "Select items",
+                text = if (selectedCount > 0) "$selectedCount sel." else "Select",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -91,16 +94,16 @@ fun BulkSelectionActionBar(
 
             TextButton(
                 onClick = onSelectAllToggle,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                 modifier = Modifier.testTag("${testTagPrefix}_toggle_all_button")
             ) {
                 Icon(
                     imageVector = Icons.Filled.DoneAll,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                     tint = accentColor
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(3.dp))
                 Text(
                     text = if (allSelected) "Clear" else "All",
                     color = accentColor,
@@ -109,10 +112,34 @@ fun BulkSelectionActionBar(
                 )
             }
 
+            if (onRescheduleSelected != null) {
+                OutlinedButton(
+                    onClick = onRescheduleSelected,
+                    enabled = selectedCount > 0,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = accentColor
+                    ),
+                    modifier = Modifier.testTag("${testTagPrefix}_reschedule_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ScheduleSend,
+                        contentDescription = "Shift selected schedules",
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = rescheduleLabel,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
             Button(
                 onClick = onDeleteSelected,
                 enabled = selectedCount > 0,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
@@ -122,11 +149,11 @@ fun BulkSelectionActionBar(
                 Icon(
                     imageVector = Icons.Filled.Delete,
                     contentDescription = "Delete selected items",
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = if (selectedCount > 0) "Delete ($selectedCount)" else "Delete",
+                    text = if (selectedCount > 0) "Del ($selectedCount)" else "Del",
                     maxLines = 1,
                     softWrap = false
                 )

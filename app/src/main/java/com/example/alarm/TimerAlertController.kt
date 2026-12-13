@@ -3,7 +3,9 @@ package com.example.alarm
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -33,7 +35,10 @@ data class RingingAlertState(
     val label: String,
     val isTimer: Boolean,
     val notificationId: Int,
-    val startedAtMillis: Long
+    val startedAtMillis: Long,
+    val isAudioRinging: Boolean = true,
+    val notificationTitle: String = "",
+    val notificationBody: String = ""
 )
 
 /**
@@ -47,10 +52,16 @@ data class RingingAlertState(
  * - Uses finite non-repeating (repeat = -1) max-amplitude vibration pulses driven by a cancellable
  *   session-guarded coroutine loop, and always cancels via both cached handles and fresh
  *   VibratorManager/Vibrator lookups so vibration can NEVER stay stuck after stopping.
+ * - Supports instant hardware volume-key cancellation and persistent on-screen alerts that remain
+ *   visible until explicitly dismissed.
  */
 object TimerAlertController {
 
     private const val TAG = "TimerAlertController"
+    private const val PREFS_ALERT_BEHAVIOR = "chronosync_alert_behavior"
+    private const val KEY_HARDWARE_BUTTON_DISMISS = "hardware_button_dismiss_enabled"
+    private const val KEY_PERSISTENT_SCREEN_ALERT = "persistent_screen_alert_enabled"
+
     const val DEFAULT_AUTO_SILENCE_MS = 60_000L
     const val TIMER_START_AUTO_SILENCE_MS = 18_000L
     private const val DEDUP_WINDOW_MS = 4_000L
@@ -67,12 +78,25 @@ object TimerAlertController {
     private val _ringingState = MutableStateFlow<RingingAlertState?>(null)
     val ringingState: StateFlow<RingingAlertState?> = _ringingState.asStateFlow()
 
+    private val _hardwareButtonDismissEnabled = MutableStateFlow(true)
+    val hardwareButtonDismissEnabled: StateFlow<Boolean> = _hardwareButtonDismissEnabled.asStateFlow()
+
+    private val _persistentScreenAlertEnabled = MutableStateFlow(true)
+    val persistentScreenAlertEnabled: StateFlow<Boolean> = _persistentScreenAlertEnabled.asStateFlow()
+
+    @Volatile
+    private var prefsInitialized = false
+
     private var currentSessionToken: Long = 0L
     private var appContextRef: Context? = null
     private var lastNotificationId: Int? = null
 
     private var mediaPlayer: MediaPlayer? = null
     private var fallbackRingtone: Ringtone? = null
+    private var activeAudioTrack: AudioTrack? = null
+    private var synthAudioJob: Job? = null
+    private var previewSynthJob: Job? = null
+    private var previewAudioTrack: AudioTrack? = null
     private var toneLoopJob: Job? = null
     private var vibrationLoopJob: Job? = null
     private var autoStopJob: Job? = null
@@ -85,6 +109,53 @@ object TimerAlertController {
     private var lastAlertId: String? = null
     private var lastAlertStartedAtMillis: Long = 0L
 
+    fun initPreferences(context: Context) {
+        val appContext = context.applicationContext
+        AudioSynthPreferences.init(appContext)
+        if (prefsInitialized) return
+        synchronized(lock) {
+            appContextRef = appContext
+            if (!prefsInitialized) {
+                val prefs = appContext.getSharedPreferences(PREFS_ALERT_BEHAVIOR, Context.MODE_PRIVATE)
+                _hardwareButtonDismissEnabled.value =
+                    prefs.getBoolean(KEY_HARDWARE_BUTTON_DISMISS, true)
+                _persistentScreenAlertEnabled.value =
+                    prefs.getBoolean(KEY_PERSISTENT_SCREEN_ALERT, true)
+                prefsInitialized = true
+            }
+        }
+    }
+
+    fun isHardwareButtonDismissEnabled(context: Context): Boolean {
+        initPreferences(context)
+        return _hardwareButtonDismissEnabled.value
+    }
+
+    fun isPersistentScreenAlertEnabled(context: Context): Boolean {
+        initPreferences(context)
+        return _persistentScreenAlertEnabled.value
+    }
+
+    fun setHardwareButtonDismissEnabled(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        initPreferences(appContext)
+        appContext.getSharedPreferences(PREFS_ALERT_BEHAVIOR, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_HARDWARE_BUTTON_DISMISS, enabled)
+            .apply()
+        _hardwareButtonDismissEnabled.value = enabled
+    }
+
+    fun setPersistentScreenAlertEnabled(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        initPreferences(appContext)
+        appContext.getSharedPreferences(PREFS_ALERT_BEHAVIOR, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PERSISTENT_SCREEN_ALERT, enabled)
+            .apply()
+        _persistentScreenAlertEnabled.value = enabled
+    }
+
     /**
      * Starts ringing + vibrating for an alert and returns the unique session token,
      * or -1L if this alert was suppressed as a duplicate within [DEDUP_WINDOW_MS].
@@ -95,9 +166,12 @@ object TimerAlertController {
         label: String,
         isTimer: Boolean,
         notificationId: Int,
-        autoSilenceMs: Long = DEFAULT_AUTO_SILENCE_MS
+        autoSilenceMs: Long = DEFAULT_AUTO_SILENCE_MS,
+        notificationTitle: String = "",
+        notificationBody: String = ""
     ): Long {
         val appContext = context.applicationContext
+        initPreferences(appContext)
         val now = System.currentTimeMillis()
         val effectiveSilenceMs = autoSilenceMs.coerceIn(5_000L, 120_000L)
 
@@ -118,7 +192,10 @@ object TimerAlertController {
                 label = label,
                 isTimer = isTimer,
                 notificationId = notificationId,
-                startedAtMillis = now
+                startedAtMillis = now,
+                isAudioRinging = true,
+                notificationTitle = notificationTitle,
+                notificationBody = notificationBody.ifBlank { label }
             )
 
             acquireWakeLockLocked(appContext, effectiveSilenceMs + 5_000L)
@@ -129,9 +206,41 @@ object TimerAlertController {
 
             autoStopJob = scope.launch {
                 delay(effectiveSilenceMs)
-                stopIfSessionMatches(appContext, token, cancelNotification = false, stopService = true)
+                handleAutoSilenceTimeout(appContext, token)
             }
             return token
+        }
+    }
+
+    private fun handleAutoSilenceTimeout(context: Context, sessionToken: Long) {
+        if (sessionToken <= 0L) return
+        val keepPinned = isPersistentScreenAlertEnabled(context)
+        if (!keepPinned) {
+            stopIfSessionMatches(
+                context = context,
+                sessionToken = sessionToken,
+                cancelNotification = false,
+                stopService = true
+            )
+            return
+        }
+
+        val pinnedState: RingingAlertState? = synchronized(lock) {
+            if (sessionToken != currentSessionToken) return
+            val current = _ringingState.value ?: return
+            currentSessionToken++
+            stopHardwareLocked(cancelNotification = false, context = context)
+            val updated = current.copy(isAudioRinging = false)
+            _ringingState.value = updated
+            updated
+        }
+
+        if (pinnedState != null) {
+            TimerRingService.stop(context)
+            ChronoAlarmReceiver.postPinnedPersistentAlertNotification(
+                context = context,
+                state = pinnedState
+            )
         }
     }
 
@@ -153,6 +262,7 @@ object TimerAlertController {
             if (sessionToken <= 0L ||
                 sessionToken != currentSessionToken ||
                 current == null ||
+                !current.isAudioRinging ||
                 current.alertId != alertId
             ) {
                 return false
@@ -162,6 +272,7 @@ object TimerAlertController {
             val audioActive = try {
                 mediaPlayer?.isPlaying == true ||
                     fallbackRingtone?.isPlaying == true ||
+                    synthAudioJob?.isActive == true ||
                     toneLoopJob?.isActive == true
             } catch (_: Exception) {
                 false
@@ -224,7 +335,7 @@ object TimerAlertController {
     }
 
     private fun isSessionActive(token: Long): Boolean = synchronized(lock) {
-        token == currentSessionToken && _ringingState.value != null
+        token == currentSessionToken && _ringingState.value?.isAudioRinging == true
     }
 
     private fun stopHardwareLocked(cancelNotification: Boolean, context: Context?) {
@@ -233,6 +344,26 @@ object TimerAlertController {
 
         toneLoopJob?.cancel()
         toneLoopJob = null
+
+        synthAudioJob?.cancel()
+        synthAudioJob = null
+
+        stopPreviewLocked()
+
+        try {
+            activeAudioTrack?.apply {
+                if (playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    pause()
+                    flush()
+                    stop()
+                }
+                release()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping synth AudioTrack", e)
+        } finally {
+            activeAudioTrack = null
+        }
 
         vibrationLoopJob?.cancel()
         vibrationLoopJob = null
@@ -426,6 +557,16 @@ object TimerAlertController {
         streamType: Int,
         sessionToken: Long
     ) {
+        val synthConfig = AudioSynthPreferences.config.value
+        if (synthConfig.useCustomSynthAudio) {
+            val started = startCustomSynthAudioLocked(
+                attributes = attributes,
+                sessionToken = sessionToken,
+                config = synthConfig
+            )
+            if (started) return
+        }
+
         val uris = resolveCandidateAlarmUris(context)
 
         // 1. Primary: MediaPlayer trying actual alarm/ringtone/notification URIs
@@ -481,6 +622,183 @@ object TimerAlertController {
         startToneGeneratorLocked(streamType, sessionToken)
     }
 
+    private fun buildPcmAudioTrack(attributes: AudioAttributes): AudioTrack? {
+        val sampleRate = AudioSynthPcmGenerator.SAMPLE_RATE_HZ
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+        return try {
+            AudioTrack.Builder()
+                .setAudioAttributes(attributes)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to construct AudioTrack for custom synth", e)
+            null
+        }
+    }
+
+    private fun startCustomSynthAudioLocked(
+        attributes: AudioAttributes,
+        sessionToken: Long,
+        config: CustomSynthAlertConfig
+    ): Boolean {
+        val track = buildPcmAudioTrack(attributes) ?: return false
+        activeAudioTrack = track
+        synthAudioJob?.cancel()
+        synthAudioJob = scope.launch(Dispatchers.Default) {
+            try {
+                track.play()
+                var cycle = 0
+                while (isActive && isSessionActive(sessionToken)) {
+                    val liveConfig = AudioSynthPreferences.config.value
+                    val phrase = AudioSynthPcmGenerator.generatePhraseSamples(liveConfig, cycleIndex = cycle)
+                    var offset = 0
+                    val chunkSize = 2048
+                    while (offset < phrase.size && isActive && isSessionActive(sessionToken)) {
+                        val len = (phrase.size - offset).coerceAtMost(chunkSize)
+                        val written = track.write(phrase, offset, len)
+                        if (written < 0) break
+                        offset += len
+                    }
+                    cycle++
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Custom synth playback interrupted", e)
+            } finally {
+                try {
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                        track.flush()
+                        track.stop()
+                    }
+                    track.release()
+                } catch (_: Exception) {
+                    // Ignore
+                }
+                synchronized(lock) {
+                    if (activeAudioTrack === track) {
+                        activeAudioTrack = null
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun stopPreviewLocked() {
+        previewSynthJob?.cancel()
+        previewSynthJob = null
+        try {
+            previewAudioTrack?.apply {
+                if (playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    pause()
+                    flush()
+                    stop()
+                }
+                release()
+            }
+        } catch (_: Exception) {
+            // Ignore
+        } finally {
+            previewAudioTrack = null
+        }
+    }
+
+    /**
+     * Plays a single short synthesized PCM phrase so the user can audition waveform, pitch,
+     * melody mode, tempo, and volume directly in the Synthesizer Studio.
+     */
+    fun previewSynthSound(context: Context, config: CustomSynthAlertConfig) {
+        val appContext = context.applicationContext
+        initPreferences(appContext)
+        synchronized(lock) {
+            stopPreviewLocked()
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val track = buildPcmAudioTrack(attrs) ?: return
+            previewAudioTrack = track
+            previewSynthJob = scope.launch(Dispatchers.Default) {
+                try {
+                    val samples = AudioSynthPcmGenerator.generatePhraseSamples(config, cycleIndex = 1)
+                    track.play()
+                    var offset = 0
+                    val chunk = 2048
+                    while (offset < samples.size && isActive) {
+                        val len = (samples.size - offset).coerceAtMost(chunk)
+                        val written = track.write(samples, offset, len)
+                        if (written < 0) break
+                        offset += len
+                    }
+                    delay(180L)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Synth preview error", e)
+                } finally {
+                    try {
+                        if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                            track.pause()
+                            track.flush()
+                            track.stop()
+                        }
+                        track.release()
+                    } catch (_: Exception) {
+                        // Ignore
+                    }
+                    synchronized(lock) {
+                        if (previewAudioTrack === track) {
+                            previewAudioTrack = null
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Fires one finite tactile preview pulse of the chosen haptic vibration pattern.
+     */
+    fun previewHapticPattern(context: Context, config: CustomSynthAlertConfig) {
+        val appContext = context.applicationContext
+        initPreferences(appContext)
+        if (!config.hapticEnabled) return
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        } ?: return
+        if (!vibrator.hasVibrator()) return
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        try {
+            vibrator.cancel()
+        } catch (_: Exception) {
+        }
+        triggerFiniteVibrationPulse(
+            vibrator = vibrator,
+            alarmAttributes = attrs,
+            timings = config.hapticPattern.timingsMs,
+            amplitudes = AudioSynthPcmGenerator.buildScaledAmplitudes(
+                config.hapticPattern,
+                config.hapticIntensityPercent
+            )
+        )
+    }
+
     private fun startToneGeneratorLocked(streamType: Int, sessionToken: Long) {
         toneLoopJob?.cancel()
         toneLoopJob = scope.launch(Dispatchers.Default) {
@@ -513,6 +831,9 @@ object TimerAlertController {
         vibrationLoopJob = null
         cancelAllVibratorsLocked(context)
 
+        val initialConfig = AudioSynthPreferences.config.value
+        if (!initialConfig.hapticEnabled) return
+
         val vibratorManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
         } else {
@@ -532,16 +853,28 @@ object TimerAlertController {
         vibrationLoopJob = scope.launch(Dispatchers.Default) {
             try {
                 while (isActive) {
+                    val liveConfig = AudioSynthPreferences.config.value
+                    if (!liveConfig.hapticEnabled) break
+                    val pattern = liveConfig.hapticPattern
+                    val amplitudes = AudioSynthPcmGenerator.buildScaledAmplitudes(
+                        pattern = pattern,
+                        intensityPercent = liveConfig.hapticIntensityPercent
+                    )
                     val fired = synchronized(lock) {
                         if (sessionToken == currentSessionToken && _ringingState.value != null) {
-                            triggerFiniteVibrationPulse(vibrator, alarmAttributes)
+                            triggerFiniteVibrationPulse(
+                                vibrator = vibrator,
+                                alarmAttributes = alarmAttributes,
+                                timings = pattern.timingsMs,
+                                amplitudes = amplitudes
+                            )
                             true
                         } else {
                             false
                         }
                     }
                     if (!fired) break
-                    delay(VIBRATION_PULSE_INTERVAL_MS)
+                    delay(pattern.loopIntervalMs.coerceAtLeast(800L))
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Alarm vibration loop error", e)
@@ -560,17 +893,22 @@ object TimerAlertController {
         }
     }
 
-    private fun triggerFiniteVibrationPulse(vibrator: Vibrator, alarmAttributes: AudioAttributes) {
+    private fun triggerFiniteVibrationPulse(
+        vibrator: Vibrator,
+        alarmAttributes: AudioAttributes,
+        timings: LongArray = VIBRATION_PULSE_TIMINGS,
+        amplitudes: IntArray = VIBRATION_PULSE_AMPLITUDES
+    ) {
         try {
             val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (vibrator.hasAmplitudeControl()) {
+                if (vibrator.hasAmplitudeControl() && amplitudes.size == timings.size) {
                     VibrationEffect.createWaveform(
-                        VIBRATION_PULSE_TIMINGS,
-                        VIBRATION_PULSE_AMPLITUDES,
+                        timings,
+                        amplitudes,
                         -1
                     )
                 } else {
-                    VibrationEffect.createWaveform(VIBRATION_PULSE_TIMINGS, -1)
+                    VibrationEffect.createWaveform(timings, -1)
                 }
             } else {
                 null
@@ -595,7 +933,7 @@ object TimerAlertController {
 
                 else -> {
                     @Suppress("DEPRECATION")
-                    vibrator.vibrate(VIBRATION_PULSE_TIMINGS, -1, alarmAttributes)
+                    vibrator.vibrate(timings, -1, alarmAttributes)
                 }
             }
         } catch (e: Exception) {

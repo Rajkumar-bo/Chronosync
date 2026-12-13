@@ -36,11 +36,14 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -70,8 +73,12 @@ import com.example.data.AppPreferences
 import com.example.data.SectionKey
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
+import com.example.updater.AutoSyncAndUpdatePreferences
 import com.example.updater.DevUpdater
-import kotlinx.coroutines.launch
+import com.example.updater.GitHubUpdateCheckResult
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -81,6 +88,9 @@ fun SettingsScreen(
     userEmail: String,
     preferences: AppPreferences,
     lastSyncStatus: String,
+    isAutoSyncing: Boolean = false,
+    cloudSyncIntervalMinutes: Int = AutoSyncAndUpdatePreferences.DEFAULT_CLOUD_SYNC_INTERVAL_MINUTES,
+    onChangeCloudSyncIntervalMinutes: (Int) -> Unit = {},
     onUpdateSectionColorByName: (SectionKey, String) -> Unit,
     onResetAllColors: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
@@ -97,35 +107,32 @@ fun SettingsScreen(
     onImportScheduleFile: () -> Unit,
     onOpenExportOptions: () -> Unit,
     aiProviderSummary: String,
-    onOpenAiProviderSetup: () -> Unit
+    onOpenAiProviderSetup: () -> Unit,
+    hardwareButtonDismissEnabled: Boolean = true,
+    persistentScreenAlertEnabled: Boolean = true,
+    canUseFullScreenIntent: Boolean = true,
+    onToggleHardwareButtonDismiss: (Boolean) -> Unit = {},
+    onTogglePersistentScreenAlert: (Boolean) -> Unit = {},
+    onOpenFullScreenIntentSettings: () -> Unit = {},
+    bottomBarAutoHideSeconds: Int = UiMotionPreferences.DEFAULT_AUTO_HIDE_SECONDS,
+    threeDAnimationsEnabled: Boolean = true,
+    onChangeBottomBarAutoHideSeconds: (Int) -> Unit = {},
+    onToggleThreeDAnimations: (Boolean) -> Unit = {},
+    githubAutoUpdateEnabled: Boolean = true,
+    githubCheckIntervalMinutes: Int = AutoSyncAndUpdatePreferences.DEFAULT_GITHUB_CHECK_INTERVAL_MINUTES,
+    isCheckingGitHubUpdate: Boolean = false,
+    isInstallingGitHubUpdate: Boolean = false,
+    githubUpdateResult: GitHubUpdateCheckResult? = null,
+    githubUpdateStatusMessage: String = "Auto-checks GitHub workflow for app updates",
+    localVersionCode: Int = 1,
+    localVersionName: String = "1.0",
+    onToggleGitHubAutoUpdate: (Boolean) -> Unit = {},
+    onChangeGitHubCheckIntervalMinutes: (Int) -> Unit = {},
+    onCheckGitHubUpdateNow: () -> Unit = {},
+    onInstallGitHubUpdateNow: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateStatusText by remember { mutableStateOf("Checks rolling dev build for updates") }
-    var currentVersionCode by remember { mutableStateOf(1) }
-
-    LaunchedEffect(context) {
-        try {
-            val pInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0)
-            }
-            currentVersionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                pInfo.longVersionCode.toInt()
-            } else {
-                @Suppress("DEPRECATION")
-                pInfo.versionCode
-            }
-        } catch (_: Exception) {
-            currentVersionCode = 1
-        }
-    }
+    val haptics = rememberChronoHaptics()
 
     val sectionColors = LocalSectionColors.current
     val settingsAccent = sectionColors.settings
@@ -136,11 +143,12 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Settings Banner
+        // Settings 3D Hero Banner
         item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .threeDHeroSlab(accentColor = settingsAccent, cornerRadius = 24.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(
                         Brush.linearGradient(
@@ -167,17 +175,18 @@ fun SettingsScreen(
                             color = onSettingsAccent.copy(alpha = 0.88f)
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Filled.Palette,
+                    ThreeDOrbIconBadge(
+                        icon = Icons.Filled.Palette,
+                        tint = settingsAccent,
                         contentDescription = null,
-                        tint = onSettingsAccent,
-                        modifier = Modifier.size(30.dp)
+                        size = 46.dp,
+                        iconSize = 24.dp
                     )
                 }
             }
         }
 
-        // Google Account & Auto-Sync / Backup Card
+        // Google Account & Continuous Auto Cloud Sync Card
         item {
             val syncTint = if (isGuestMode) Color(0xFFF59E0B) else Color(0xFF10B981)
             Card(
@@ -185,7 +194,14 @@ fun SettingsScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .threeDDepthCard(
+                        accentColor = syncTint,
+                        cornerRadius = 20.dp,
+                        elevation = 10.dp,
+                        specularSweep = !isGuestMode && preferences.autoSyncEnabled
+                    )
                     .border(1.dp, syncTint.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                    .testTag("settings_google_auto_sync_card")
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -201,11 +217,19 @@ fun SettingsScreen(
                                     .background(syncTint.copy(alpha = 0.18f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = if (isGuestMode) Icons.Filled.CloudOff else Icons.Filled.CloudDone,
-                                    contentDescription = null,
-                                    tint = syncTint
-                                )
+                                if (isAutoSyncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.2.dp,
+                                        color = syncTint
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isGuestMode) Icons.Filled.CloudOff else Icons.Filled.CloudDone,
+                                        contentDescription = null,
+                                        tint = syncTint
+                                    )
+                                }
                             }
                             Spacer(Modifier.width(12.dp))
                             Column {
@@ -215,7 +239,7 @@ fun SettingsScreen(
                                 )
                                 Text(
                                     text = if (isGuestMode) {
-                                        "Saved on this device only — sign in to enable cloud sync"
+                                        "Turn on Google Auto Cloud Sync below to sign in and back up everywhere"
                                     } else {
                                         userEmail.ifBlank { "Signed in with Google" }
                                     },
@@ -227,6 +251,81 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = syncTint
                                 )
+                            }
+                        }
+                    }
+
+                    // Master Auto Cloud Sync (Google Account) toggle — always visible
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Auto Cloud Sync (Google Account)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isGuestMode) {
+                                    "Sign in with Google to auto-sync schedules, timers & settings on every change"
+                                } else if (preferences.autoSyncEnabled) {
+                                    "Syncs automatically on every change + checks every ${AutoSyncAndUpdatePreferences.formatIntervalLabel(cloudSyncIntervalMinutes)}"
+                                } else {
+                                    "Paused — turn on to automatically sync changes to Google Cloud at all times"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = !isGuestMode && preferences.autoSyncEnabled,
+                            onCheckedChange = { enabled ->
+                                haptics.toggle(enabled)
+                                if (isGuestMode) {
+                                    if (enabled) {
+                                        AutoSyncAndUpdatePreferences.setPendingEnableSyncAfterSignIn(context, true)
+                                        onSignInWithGoogle()
+                                    }
+                                } else {
+                                    onToggleAutoSync(enabled)
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_auto_cloud_sync_switch"),
+                            colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF10B981))
+                        )
+                    }
+
+                    if (!isGuestMode && preferences.autoSyncEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Always-on background check interval (instant on edits + periodic verify):",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AutoSyncAndUpdatePreferences.CLOUD_SYNC_INTERVAL_OPTIONS.forEach { mins ->
+                                    val selected = cloudSyncIntervalMinutes == mins
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            haptics.tick()
+                                            onChangeCloudSyncIntervalMinutes(mins)
+                                        },
+                                        label = { Text("Every ${AutoSyncAndUpdatePreferences.formatIntervalLabel(mins)}") },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = syncTint.copy(alpha = 0.22f),
+                                            selectedLabelColor = syncTint
+                                        ),
+                                        modifier = Modifier.testTag("cloud_sync_interval_${mins}m")
+                                    )
+                                }
                             }
                         }
                     }
@@ -263,29 +362,10 @@ fun SettingsScreen(
                             }
                         }
                     } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto-Sync & Cloud Backup", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Restores all data automatically on any device you install ChronoSync on",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = preferences.autoSyncEnabled,
-                                onCheckedChange = onToggleAutoSync,
-                                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF10B981))
-                            )
-                        }
-
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = onSyncNow,
+                                enabled = !isAutoSyncing,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("sync_backup_now_button"),
@@ -293,7 +373,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(Icons.Filled.CloudSync, contentDescription = null, tint = onSettingsAccent, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Backup Now", color = onSettingsAccent)
+                                Text(if (isAutoSyncing) "Syncing..." else "Sync Now", color = onSettingsAccent)
                             }
                             OutlinedButton(
                                 onClick = onSignOut,
@@ -304,6 +384,216 @@ fun SettingsScreen(
                                 Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Sign Out")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Automatic GitHub Workflow App Update Checker Card
+        item {
+            val updateReady = githubUpdateResult?.updateAvailable == true
+            val updateAccent = if (updateReady) Color(0xFF10B981) else sectionColors.timers
+            val onUpdateAccent = NamedColorPalette.onColorFor(updateAccent)
+            val checkedAtLabel = githubUpdateResult?.checkedAtMillis?.takeIf { it > 0L }?.let { ms ->
+                SimpleDateFormat("hh:mm a", Locale.US).format(Date(ms))
+            }
+
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .threeDDepthCard(
+                        accentColor = updateAccent,
+                        cornerRadius = 20.dp,
+                        elevation = 10.dp,
+                        specularSweep = updateReady || githubAutoUpdateEnabled
+                    )
+                    .border(1.dp, updateAccent.copy(alpha = 0.40f), RoundedCornerShape(20.dp))
+                    .testTag("settings_github_auto_update_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        ) {
+                            ThreeDOrbIconBadge(
+                                icon = Icons.Filled.SystemUpdate,
+                                tint = updateAccent,
+                                contentDescription = null,
+                                size = 40.dp,
+                                iconSize = 20.dp
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "GitHub Workflow Auto-Update",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Auto-checks ${DevUpdater.REPO_SLUG} workflow for new builds",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = githubAutoUpdateEnabled,
+                            onCheckedChange = { enabled ->
+                                haptics.toggle(enabled)
+                                onToggleGitHubAutoUpdate(enabled)
+                            },
+                            modifier = Modifier.testTag("settings_auto_update_switch"),
+                            colors = SwitchDefaults.colors(checkedTrackColor = updateAccent)
+                        )
+                    }
+
+                    // Live build & GitHub workflow status box
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = updateAccent.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = githubUpdateStatusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (updateReady) updateAccent else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = buildString {
+                                    append("Installed: v$localVersionCode ($localVersionName)")
+                                    githubUpdateResult?.remoteBuild?.let { remote ->
+                                        append(" • Remote: v${remote.versionCode} (${remote.versionName.ifBlank { "latest-dev" }})")
+                                    }
+                                    if (checkedAtLabel != null) {
+                                        append(" • Checked $checkedAtLabel")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            githubUpdateResult?.workflowRun?.let { run ->
+                                Text(
+                                    text = run.displayLabel(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = updateAccent
+                                )
+                            }
+                        }
+                    }
+
+                    if (githubAutoUpdateEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Auto-check GitHub workflow interval (also checks on app launch & resume):",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AutoSyncAndUpdatePreferences.GITHUB_CHECK_INTERVAL_OPTIONS.forEach { mins ->
+                                    val selected = githubCheckIntervalMinutes == mins
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            haptics.tick()
+                                            onChangeGitHubCheckIntervalMinutes(mins)
+                                        },
+                                        label = { Text("Every ${AutoSyncAndUpdatePreferences.formatIntervalLabel(mins)}") },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = updateAccent.copy(alpha = 0.22f),
+                                            selectedLabelColor = updateAccent
+                                        ),
+                                        modifier = Modifier.testTag("github_update_interval_${mins}m")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.tick()
+                                onCheckGitHubUpdateNow()
+                            },
+                            enabled = !isCheckingGitHubUpdate && !isInstallingGitHubUpdate,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_check_dev_update_button")
+                        ) {
+                            if (isCheckingGitHubUpdate) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Checking...")
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Check Now")
+                            }
+                        }
+
+                        if (updateReady) {
+                            Button(
+                                onClick = {
+                                    haptics.confirm()
+                                    onInstallGitHubUpdateNow()
+                                },
+                                enabled = !isInstallingGitHubUpdate,
+                                colors = ButtonDefaults.buttonColors(containerColor = updateAccent),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_install_dev_update_button")
+                            ) {
+                                if (isInstallingGitHubUpdate) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = onUpdateAccent
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Updating...", color = onUpdateAccent)
+                                } else {
+                                    Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = onUpdateAccent, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Install Update", color = onUpdateAccent)
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    DevUpdater.openGitHubWorkflowReleases(
+                                        context = context,
+                                        customUrl = githubUpdateResult?.workflowRun?.htmlUrl
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_open_github_workflow_button")
+                            ) {
+                                Text("View Workflow")
                             }
                         }
                     }
@@ -457,11 +747,138 @@ fun SettingsScreen(
             }
         }
 
+        // 3D Visuals & Bottom Bar Auto-Hide Time Period Card
+        item {
+            val haptics = rememberChronoHaptics()
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .threeDDepthCard(
+                        accentColor = settingsAccent,
+                        cornerRadius = 20.dp,
+                        elevation = 12.dp,
+                        specularSweep = true
+                    )
+                    .border(1.dp, settingsAccent.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        ) {
+                            ThreeDOrbIconBadge(
+                                icon = Icons.Filled.ViewInAr,
+                                tint = settingsAccent,
+                                contentDescription = null,
+                                size = 40.dp,
+                                iconSize = 20.dp
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "3D Animated Depth & Dock",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Volumetric 3D cards, glowing rings, and auto-hiding bottom bar",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = threeDAnimationsEnabled,
+                            onCheckedChange = {
+                                haptics.toggle(it)
+                                onToggleThreeDAnimations(it)
+                            },
+                            modifier = Modifier.testTag("three_d_animations_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = settingsAccent,
+                                checkedThumbColor = onSettingsAccent
+                            )
+                        )
+                    }
+
+                    Text(
+                        text = if (bottomBarAutoHideSeconds > 0) {
+                            "Bottom bar auto-hide timer: ${bottomBarAutoHideSeconds}s (tap the bottom Up-Bar anytime to bring it up)"
+                        } else {
+                            "Bottom bar auto-hide timer: Always visible above the Up-Bar"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = settingsAccent
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        UiMotionPreferences.AUTO_HIDE_OPTIONS_SECONDS.forEach { seconds ->
+                            val selected = bottomBarAutoHideSeconds == seconds
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    haptics.tick()
+                                    onChangeBottomBarAutoHideSeconds(seconds)
+                                },
+                                label = { Text(UiMotionPreferences.formatAutoHideLabel(seconds)) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = settingsAccent.copy(alpha = 0.22f),
+                                    selectedLabelColor = settingsAccent
+                                ),
+                                modifier = Modifier.testTag("bottom_bar_timeout_${seconds}s")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Alert & Hardware Volume Button Controls
+        item {
+            QuickStopAndAlertControlsCard(
+                accentColor = settingsAccent,
+                hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
+                persistentScreenAlertEnabled = persistentScreenAlertEnabled,
+                canUseFullScreenIntent = canUseFullScreenIntent,
+                onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
+                onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
+                onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings
+            )
+        }
+
+        // Custom Audio Synthesizer & Haptic Vibration Pattern Studio
+        item {
+            AudioSynthStudioCard(
+                accentColor = settingsAccent,
+                initiallyExpanded = false
+            )
+        }
+
         // Appearance Mode Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .threeDDepthCard(accentColor = settingsAccent, cornerRadius = 20.dp, elevation = 8.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -521,83 +938,6 @@ fun SettingsScreen(
                 onApplyColorName = { newName -> onUpdateSectionColorByName(section, newName) }
             )
         }
-
-        // Developer Auto-Update Card
-        item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = settingsAccent)
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Developer Auto-Update", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                updateStatusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            if (checkingUpdate) return@OutlinedButton
-                            checkingUpdate = true
-                            updateStatusText = "Checking remote build metadata..."
-                            scope.launch {
-                                try {
-                                    val remote = DevUpdater.fetchRemoteBuild()
-                                    if (remote == null) {
-                                        updateStatusText = "No release metadata found yet (push to main first)"
-                                    } else if (remote.versionCode > currentVersionCode) {
-                                        updateStatusText = "Downloading " + remote.versionName + " (v" + remote.versionCode + ")..."
-                                        val apk = DevUpdater.downloadApk(context, remote.assetName)
-                                        if (apk != null) {
-                                            updateStatusText = "Attempting silent install via Shizuku..."
-                                            val installedSilently = DevUpdater.trySilentShizukuInstall(context, apk)
-                                            if (!installedSilently) {
-                                                updateStatusText = "Launching installer for " + remote.versionName + "..."
-                                                DevUpdater.launchSystemInstaller(context, apk)
-                                            }
-                                        } else {
-                                            updateStatusText = "APK download failed for " + remote.versionName
-                                        }
-                                    } else {
-                                        updateStatusText = "Up to date (local v" + currentVersionCode + " vs remote v" + remote.versionCode + ")"
-                                    }
-                                } catch (_: Exception) {
-                                    updateStatusText = "Update check failed"
-                                } finally {
-                                    checkingUpdate = false
-                                }
-                            }
-                        },
-                        enabled = !checkingUpdate,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_check_dev_update_button")
-                    ) {
-                        if (checkingUpdate) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Checking Dev Build...")
-                        } else {
-                            Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Check Dev Update")
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -617,6 +957,7 @@ private fun SectionColorNameEditorCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier
             .fillMaxWidth()
+            .threeDDepthCard(accentColor = preview.color, cornerRadius = 18.dp, elevation = 8.dp)
             .border(1.dp, preview.color.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
