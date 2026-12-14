@@ -135,7 +135,9 @@ fun SettingsScreen(
     maxStudyMinutes: Int = HealthLimitPreferences.DEFAULT_MAX_STUDY_MINUTES,
     stretchBreakMinutes: Int = HealthLimitPreferences.DEFAULT_STRETCH_BREAK_MINUTES,
     onChangeMaxStudyMinutes: (Int) -> Unit = {},
-    onChangeStretchBreakMinutes: (Int) -> Unit = {}
+    onChangeStretchBreakMinutes: (Int) -> Unit = {},
+    onRefreshHomeWidget: () -> Unit = {},
+    onHomeWidgetNotice: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptics = rememberChronoHaptics()
@@ -868,6 +870,15 @@ fun SettingsScreen(
                 onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
                 onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
                 onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings
+            )
+        }
+
+        // Home Screen Widget Preview & 1-Tap Pin
+        item {
+            HomeWidgetSettingsCard(
+                accentColor = settingsAccent,
+                onRefreshWidget = onRefreshHomeWidget,
+                onPinWidgetFeedback = onHomeWidgetNotice
             )
         }
 

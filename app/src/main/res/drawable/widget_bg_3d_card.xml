@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Deep outer shadow rim -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#CC070B14" />
+            <corners android:radius="24dp" />
+        </shape>
+    </item>
+    <!-- Primary obsidian-to-indigo 3D volumetric glass slab -->
+    <item
+        android:bottom="2dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:centerColor="#141E36"
+                android:endColor="#0F172A"
+                android:startColor="#1E294A"
+                android:type="linear" />
+            <stroke
+                android:width="1.2dp"
+                android:color="#5538BDF8" />
+            <corners android:radius="23dp" />
+        </shape>
+    </item>
+</layer-list>

@@ -49,6 +49,19 @@
             android:name=".alarm.ChronoAlarmReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".widget.ChronoSyncWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_chronosync_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_REFRESH_WIDGET" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/chronosync_widget_info" />
+        </receiver>
+
         <service
             android:name=".alarm.TimerRingService"
             android:exported="false"

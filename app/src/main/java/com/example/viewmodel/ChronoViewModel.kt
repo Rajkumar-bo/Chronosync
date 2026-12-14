@@ -2081,6 +2081,35 @@ class ChronoViewModel(
             ScheduledMultiTimerPlanner.isAlarmAllowedInSingleTagMode(it, isolatedTag, customTags)
         }
         alarmScheduler.updateActiveAlarmStatusNotification(visibleAlarms)
+        alarmScheduler.updateHomeScreenWidget(
+            schedules = schedules,
+            activeTimers = activeTimersForSummary,
+            customTags = customTags,
+            nowEpochMillis = nowEpochMillis
+        )
+    }
+
+    fun refreshHomeScreenWidget() {
+        val nowMillis = System.currentTimeMillis()
+        val schedules = currentSchedules()
+        val customTags = currentCustomTags()
+        val isolatedTag = currentIsolatedTagId()
+        val activeTimersForWidget = if (isolatedTag != null) {
+            _activeTimers.value.filter { run ->
+                !ScheduledMultiTimerPlanner.isScheduledTimerRun(run) ||
+                    (run.tagId.isNotBlank() && ScheduledMultiTimerPlanner.matchesTag(run.tagId, isolatedTag, customTags))
+            }
+        } else {
+            _activeTimers.value
+        }
+        alarmScheduler.updateHomeScreenWidget(
+            schedules = schedules,
+            activeTimers = activeTimersForWidget,
+            customTags = customTags,
+            nowEpochMillis = nowMillis,
+            force = true
+        )
+        postNotice("Home screen widget refreshed")
     }
 
     private fun syncScheduledTimersWithClock(

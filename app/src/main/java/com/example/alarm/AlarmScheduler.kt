@@ -11,10 +11,16 @@ import android.provider.AlarmClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
+import com.example.data.ActiveTimerRun
 import com.example.data.AlarmItem
+import com.example.data.CustomTag
 import com.example.data.ScheduleItem
 import com.example.data.formatTime12h
+import com.example.data.todayDateKey
 import com.example.viewmodel.ScheduledMultiTimerPlanner
+import com.example.widget.ChronoSyncWidgetProvider
+import com.example.widget.ChronoWidgetSnapshotBuilder
+import com.example.widget.ChronoWidgetStore
 import java.util.Calendar
 
 private const val TAG = "AlarmScheduler"
@@ -225,6 +231,32 @@ class AlarmScheduler(private val context: Context) {
             statusChipText = summary.statusChipText,
             isActivelyRunning = summary.isActivelyRunning
         )
+    }
+
+    fun updateHomeScreenWidget(
+        schedules: List<ScheduleItem>,
+        activeTimers: List<ActiveTimerRun>,
+        customTags: List<CustomTag>,
+        nowEpochMillis: Long = System.currentTimeMillis(),
+        force: Boolean = false
+    ) {
+        val nowMinutes = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowEpochMillis) / 60L
+        val snapshot = ChronoWidgetSnapshotBuilder.buildSnapshot(
+            schedules = schedules,
+            activeTimers = activeTimers,
+            customTags = customTags,
+            nowEpochMillis = nowEpochMillis,
+            nowMinutesOfDay = nowMinutes,
+            todayKey = todayDateKey(nowEpochMillis)
+        )
+        val changed = ChronoWidgetStore.saveSnapshotIfChanged(
+            context = context,
+            snapshot = snapshot,
+            force = force
+        )
+        if (changed || force) {
+            ChronoSyncWidgetProvider.updateAllWidgets(context)
+        }
     }
 
     /**

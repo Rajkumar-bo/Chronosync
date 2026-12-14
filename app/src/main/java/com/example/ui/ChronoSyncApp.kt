@@ -149,7 +149,9 @@ private enum class MainTab(
 
 @Composable
 fun ChronoSyncRootApp(
-    signInClient: GoogleSignInClient? = null
+    signInClient: GoogleSignInClient? = null,
+    requestedTab: String? = null,
+    onConsumeRequestedTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
@@ -194,7 +196,9 @@ fun ChronoSyncRootApp(
                         ThemePreferenceCache.saveDarkTheme(context, dark)
                     },
                     onExitGuestMode = {},
-                    onCloudSignInSuccess = { currentUser = safeFirebaseAuth(context)?.currentUser }
+                    onCloudSignInSuccess = { currentUser = safeFirebaseAuth(context)?.currentUser },
+                    requestedTab = requestedTab,
+                    onConsumeRequestedTab = onConsumeRequestedTab
                 )
             }
         }
@@ -221,7 +225,9 @@ fun ChronoSyncRootApp(
                         GuestModeCache.setGuestMode(context, false)
                         isGuestMode = false
                         currentUser = safeFirebaseAuth(context)?.currentUser
-                    }
+                    },
+                    requestedTab = requestedTab,
+                    onConsumeRequestedTab = onConsumeRequestedTab
                 )
             }
         }
@@ -261,7 +267,9 @@ private fun AuthenticatedChronoWorkspace(
     initialDarkTheme: Boolean,
     onPersistLocalTheme: (Boolean) -> Unit,
     onExitGuestMode: () -> Unit,
-    onCloudSignInSuccess: () -> Unit
+    onCloudSignInSuccess: () -> Unit,
+    requestedTab: String? = null,
+    onConsumeRequestedTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -438,6 +446,20 @@ private fun AuthenticatedChronoWorkspace(
     var currentTab by rememberSaveable { mutableStateOf(MainTab.SCHEDULES) }
     var selectedTagId by rememberSaveable { mutableStateOf(BuiltInTags.COLLEGE) }
     var clockSubTab by rememberSaveable { mutableIntStateOf(0) }
+
+    LaunchedEffect(requestedTab) {
+        when (requestedTab) {
+            com.example.widget.ChronoWidgetSnapshot.TAB_CLOCK -> {
+                currentTab = MainTab.CLOCK
+                clockSubTab = 1
+                onConsumeRequestedTab()
+            }
+            com.example.widget.ChronoWidgetSnapshot.TAB_SCHEDULES -> {
+                currentTab = MainTab.SCHEDULES
+                onConsumeRequestedTab()
+            }
+        }
+    }
     var bottomBarAutoHideSeconds by remember {
         mutableIntStateOf(UiMotionPreferences.loadAutoHideSeconds(context))
     }
@@ -1351,6 +1373,8 @@ private fun AuthenticatedChronoWorkspace(
                                     HealthLimitPreferences.saveStretchBreakMinutes(context, norm)
                                     viewModel.showNotice("Mandatory ergonomic stretch break set to ${norm}m")
                                 },
+                                onRefreshHomeWidget = viewModel::refreshHomeScreenWidget,
+                                onHomeWidgetNotice = viewModel::showNotice,
                                 threeDAnimationsEnabled = threeDAnimationsEnabled,
                                 onChangeBottomBarAutoHideSeconds = { sec ->
                                     val normalized = UiMotionPreferences.normalizeAutoHideSeconds(sec)

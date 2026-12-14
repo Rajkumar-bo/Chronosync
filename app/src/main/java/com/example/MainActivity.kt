@@ -8,15 +8,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.NotificationManagerCompat
 import androidx.credentials.CredentialManager
+import androidx.compose.runtime.mutableStateOf
 import com.example.alarm.AlarmAlertActivity
 import com.example.alarm.ChronoAlarmReceiver
 import com.example.alarm.TimerAlertController
 import com.example.firebase.GoogleSignInClient
 import com.example.firebase.configureAppCheck
 import com.example.ui.ChronoSyncRootApp
+import com.example.widget.ChronoSyncWidgetProvider
 
 class MainActivity : ComponentActivity() {
     private lateinit var signInClient: GoogleSignInClient
+    private val widgetRequestedTabState = mutableStateOf<String?>(null)
     private var lastAlertDismissKeyTimeMs: Long = 0L
     private var lastAlertDismissKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN
 
@@ -27,6 +30,7 @@ class MainActivity : ComponentActivity() {
 
         // Immediately stop any active alarm/timer ringtone & vibration if opened from the alert notification
         handleAlertStopIntent(intent)
+        handleWidgetOpenTabIntent(intent)
 
         // STEP 1: Configure Firebase App Check with launch intent BEFORE any UI or Firebase calls
         configureAppCheck(this, intent)
@@ -49,7 +53,11 @@ class MainActivity : ComponentActivity() {
 
         // STEP 4: Render auth-gated ChronoSync UI with configured SignInClient
         setContent {
-            ChronoSyncRootApp(signInClient = signInClient)
+            ChronoSyncRootApp(
+                signInClient = signInClient,
+                requestedTab = widgetRequestedTabState.value,
+                onConsumeRequestedTab = { widgetRequestedTabState.value = null }
+            )
         }
     }
 
@@ -57,6 +65,15 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleAlertStopIntent(intent)
+        handleWidgetOpenTabIntent(intent)
+    }
+
+    private fun handleWidgetOpenTabIntent(intent: Intent?) {
+        val tab = intent?.getStringExtra(ChronoSyncWidgetProvider.EXTRA_OPEN_TAB)
+        if (!tab.isNullOrBlank()) {
+            widgetRequestedTabState.value = tab
+            intent.removeExtra(ChronoSyncWidgetProvider.EXTRA_OPEN_TAB)
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

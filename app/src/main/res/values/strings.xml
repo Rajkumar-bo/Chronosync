@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">ChronoSync</string>
+    <string name="widget_chronosync_label">ChronoSync Next Class &amp; Timer</string>
+    <string name="widget_chronosync_description">Displays your live timer countdown or next upcoming class right on your home screen.</string>
+    <string name="widget_mode_icon_description">Widget status icon</string>
+    <string name="widget_refresh_description">Refresh widget</string>
 </resources>
