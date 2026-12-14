@@ -134,6 +134,50 @@ object UiMotionPreferences {
     }
 }
 
+/**
+ * Local device preferences for evening study session health limits & mandatory ergonomic stretch breaks.
+ * Stored in SharedPreferences so Firestore AppPreferences schema stays untouched.
+ */
+object HealthLimitPreferences {
+    private const val PREFS_NAME = "chronosync_health_limit_prefs"
+    private const val KEY_MAX_STUDY_MINUTES = "max_study_minutes"
+    private const val KEY_STRETCH_BREAK_MINUTES = "stretch_break_minutes"
+
+    const val DEFAULT_MAX_STUDY_MINUTES = 30
+    const val DEFAULT_STRETCH_BREAK_MINUTES = 5
+
+    fun normalizeMaxStudy(raw: Int): Int = raw.coerceIn(15, 60)
+    fun normalizeStretchBreak(raw: Int): Int = raw.coerceIn(3, 15)
+
+    fun loadMaxStudyMinutes(context: Context): Int {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return normalizeMaxStudy(prefs.getInt(KEY_MAX_STUDY_MINUTES, DEFAULT_MAX_STUDY_MINUTES))
+    }
+
+    fun saveMaxStudyMinutes(context: Context, minutes: Int) {
+        val normalized = normalizeMaxStudy(minutes)
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_MAX_STUDY_MINUTES, normalized)
+            .apply()
+    }
+
+    fun loadStretchBreakMinutes(context: Context): Int {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return normalizeStretchBreak(prefs.getInt(KEY_STRETCH_BREAK_MINUTES, DEFAULT_STRETCH_BREAK_MINUTES))
+    }
+
+    fun saveStretchBreakMinutes(context: Context, minutes: Int) {
+        val normalized = normalizeStretchBreak(minutes)
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_STRETCH_BREAK_MINUTES, normalized)
+            .apply()
+    }
+}
+
 val LocalThreeDEnabled = staticCompositionLocalOf { true }
 
 /**

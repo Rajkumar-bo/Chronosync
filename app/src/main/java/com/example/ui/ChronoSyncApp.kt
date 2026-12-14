@@ -444,6 +444,12 @@ private fun AuthenticatedChronoWorkspace(
     var threeDAnimationsEnabled by remember {
         mutableStateOf(UiMotionPreferences.loadThreeDEnabled(context))
     }
+    var healthMaxStudyMinutes by remember {
+        mutableIntStateOf(HealthLimitPreferences.loadMaxStudyMinutes(context))
+    }
+    var healthStretchBreakMinutes by remember {
+        mutableIntStateOf(HealthLimitPreferences.loadStretchBreakMinutes(context))
+    }
     // Navigation bar sits directly ABOVE the bottom Up-Bar; starts tucked down cleanly and pops up when clicked
     var bottomBarVisible by remember { mutableStateOf(bottomBarAutoHideSeconds <= 0) }
     var dockRevealToken by remember { mutableIntStateOf(0) }
@@ -1331,6 +1337,20 @@ private fun AuthenticatedChronoWorkspace(
                                 onTogglePersistentScreenAlert = viewModel::setPersistentScreenAlertEnabled,
                                 onOpenFullScreenIntentSettings = viewModel::openFullScreenIntentSettings,
                                 bottomBarAutoHideSeconds = bottomBarAutoHideSeconds,
+                                maxStudyMinutes = healthMaxStudyMinutes,
+                                stretchBreakMinutes = healthStretchBreakMinutes,
+                                onChangeMaxStudyMinutes = { mins ->
+                                    val norm = HealthLimitPreferences.normalizeMaxStudy(mins)
+                                    healthMaxStudyMinutes = norm
+                                    HealthLimitPreferences.saveMaxStudyMinutes(context, norm)
+                                    viewModel.showNotice("Max continuous study block set to ${norm}m")
+                                },
+                                onChangeStretchBreakMinutes = { mins ->
+                                    val norm = HealthLimitPreferences.normalizeStretchBreak(mins)
+                                    healthStretchBreakMinutes = norm
+                                    HealthLimitPreferences.saveStretchBreakMinutes(context, norm)
+                                    viewModel.showNotice("Mandatory ergonomic stretch break set to ${norm}m")
+                                },
                                 threeDAnimationsEnabled = threeDAnimationsEnabled,
                                 onChangeBottomBarAutoHideSeconds = { sec ->
                                     val normalized = UiMotionPreferences.normalizeAutoHideSeconds(sec)

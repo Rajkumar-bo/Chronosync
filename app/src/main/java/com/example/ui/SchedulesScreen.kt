@@ -104,6 +104,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -181,6 +182,7 @@ fun SchedulesScreen(
     onToggleTheme: (Boolean) -> Unit,
     onScrollDownHideBars: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val sectionColors = LocalSectionColors.current
     val haptics = rememberChronoHaptics()
     val customTags = (customTagsState as? UiState.Success)?.data.orEmpty()
@@ -1497,11 +1499,15 @@ fun SchedulesScreen(
 
     // Dedicated 1-Click Morning Schedule Batch-Shift Dialog (Morning -> Evening)
     if (showMorningBatchShiftDialog) {
+        val maxStudy = HealthLimitPreferences.loadMaxStudyMinutes(context)
+        val stretchBreak = HealthLimitPreferences.loadStretchBreakMinutes(context)
         MorningBatchShiftDialog(
             activeTagName = activeTagName,
             tagSchedules = filteredItems,
             preselectedIds = reschedulePreselectedIds,
             accentColor = activeSectionColor,
+            maxStudyMinutes = maxStudy,
+            stretchBreakMinutes = stretchBreak,
             onDismiss = {
                 showMorningBatchShiftDialog = false
                 reschedulePreselectedIds = emptySet()

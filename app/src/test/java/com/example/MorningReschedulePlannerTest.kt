@@ -150,4 +150,14 @@ class MorningReschedulePlannerTest {
         assertEquals(1115L, slidePlan.slots[1].newTimeMinutes) // 6:00 PM + 30m + 5m stand break = 6:35 PM
         assertTrue(slidePlan.slots.all { it.targetSectionLabel == "Evening" })
     }
+
+    @Test
+    fun sanitizeTitleForShift_adaptsMorningTitlesToEveningAndPm() {
+        val title1 = MorningReschedulePlanner.sanitizeTitleForShift("Morning Study Session 1", "Evening")
+        assertEquals("Evening Study Session 1", title1)
+
+        val title2 = MorningReschedulePlanner.sanitizeTitleForShift("Maths 08:00 AM", "Night")
+        assertEquals("Maths 08:00 PM", title2)
+    }
 }
+

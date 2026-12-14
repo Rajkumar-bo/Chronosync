@@ -97,6 +97,9 @@ object TimerAlertController {
     private var synthAudioJob: Job? = null
     private var previewSynthJob: Job? = null
     private var previewAudioTrack: AudioTrack? = null
+    private var previewRingtone: Ringtone? = null
+    private var previewRingtoneJob: Job? = null
+    private var currentAudioRole: AlertAudioRole = AlertAudioRole.AUTO_ALARM
     private var toneLoopJob: Job? = null
     private var vibrationLoopJob: Job? = null
     private var autoStopJob: Job? = null
@@ -112,6 +115,7 @@ object TimerAlertController {
     fun initPreferences(context: Context) {
         val appContext = context.applicationContext
         AudioSynthPreferences.init(appContext)
+        AlertTonePreferences.init(appContext)
         if (prefsInitialized) return
         synchronized(lock) {
             appContextRef = appContext
@@ -198,10 +202,19 @@ object TimerAlertController {
                 notificationBody = notificationBody.ifBlank { label }
             )
 
+            val audioRole = AlertToneConfig.resolveAudioRole(
+                alertId = alertId,
+                label = label,
+                isTimer = isTimer,
+                notificationTitle = notificationTitle,
+                notificationBody = notificationBody
+            )
+            currentAudioRole = audioRole
+
             acquireWakeLockLocked(appContext, effectiveSilenceMs + 5_000L)
             val (audioAttributes, streamType) = resolveEffectiveAudioConfig(appContext)
             requestAlarmAudioFocusLocked(appContext, audioAttributes, streamType)
-            startAlarmAudioLocked(appContext, audioAttributes, streamType, token)
+            startAlarmAudioLocked(appContext, audioAttributes, streamType, token, audioRole)
             startAlarmVibrationLoopLocked(appContext, audioAttributes, token)
 
             autoStopJob = scope.launch {
@@ -277,9 +290,11 @@ object TimerAlertController {
             } catch (_: Exception) {
                 false
             }
-            if (!audioActive) {
+            val shouldStayMuted = currentAudioRole == AlertAudioRole.STRETCH_BREAK &&
+                AlertTonePreferences.config.value.isStretchBreakMuted()
+            if (!audioActive && !shouldStayMuted) {
                 requestAlarmAudioFocusLocked(context, audioAttributes, streamType)
-                startAlarmAudioLocked(context, audioAttributes, streamType, sessionToken)
+                startAlarmAudioLocked(context, audioAttributes, streamType, sessionToken, currentAudioRole)
             }
             // Re-assert vibration from the live foreground Service context after cleanly cancelling
             // any previous vibration loop/handle so two vibrators can never run concurrently.
@@ -490,17 +505,41 @@ object TimerAlertController {
         return attrs to streamType
     }
 
-    private fun resolveCandidateAlarmUris(context: Context): List<Uri> {
+    private fun resolveCandidateAlarmUris(
+        context: Context,
+        audioRole: AlertAudioRole = AlertAudioRole.AUTO_ALARM
+    ): List<Uri> {
+        val toneConfig = AlertTonePreferences.config.value
         return buildList {
             fun addIfValid(uri: Uri?) {
                 if (uri != null && uri != Uri.EMPTY && uri !in this) add(uri)
             }
-            runCatching { addIfValid(RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_ALARM)) }
-            runCatching { addIfValid(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)) }
-            runCatching { addIfValid(RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE)) }
-            runCatching { addIfValid(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)) }
-            runCatching { addIfValid(RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_NOTIFICATION)) }
-            runCatching { addIfValid(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)) }
+            fun addParsedUri(raw: String) {
+                if (raw.isNotBlank()) {
+                    runCatching { addIfValid(Uri.parse(raw)) }
+                }
+            }
+            when (audioRole) {
+                AlertAudioRole.STRETCH_BREAK -> {
+                    if (toneConfig.stretchBreakTone == StretchBreakTonePreset.DEVICE_NOTIFICATION) {
+                        addParsedUri(toneConfig.stretchBreakCustomUri)
+                    }
+                    runCatching { addIfValid(RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_NOTIFICATION)) }
+                    runCatching { addIfValid(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)) }
+                    runCatching { addIfValid(RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_ALARM)) }
+                }
+                AlertAudioRole.AUTO_ALARM, AlertAudioRole.TIMER -> {
+                    if (toneConfig.autoAlarmTone == AutoAlarmTonePreset.DEVICE_RINGTONE) {
+                        addParsedUri(toneConfig.autoAlarmCustomUri)
+                    }
+                    runCatching { addIfValid(RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_ALARM)) }
+                    runCatching { addIfValid(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)) }
+                    runCatching { addIfValid(RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE)) }
+                    runCatching { addIfValid(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)) }
+                    runCatching { addIfValid(RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_NOTIFICATION)) }
+                    runCatching { addIfValid(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)) }
+                }
+            }
         }
     }
 
@@ -555,19 +594,56 @@ object TimerAlertController {
         context: Context,
         attributes: AudioAttributes,
         streamType: Int,
-        sessionToken: Long
+        sessionToken: Long,
+        audioRole: AlertAudioRole = AlertAudioRole.AUTO_ALARM
     ) {
         val synthConfig = AudioSynthPreferences.config.value
-        if (synthConfig.useCustomSynthAudio) {
-            val started = startCustomSynthAudioLocked(
-                attributes = attributes,
-                sessionToken = sessionToken,
-                config = synthConfig
-            )
-            if (started) return
+        val toneConfig = AlertTonePreferences.config.value
+
+        when (audioRole) {
+            AlertAudioRole.STRETCH_BREAK -> {
+                if (toneConfig.isStretchBreakMuted()) {
+                    return
+                }
+                val stretchSynth = toneConfig.resolveStretchBreakSynthConfig(synthConfig)
+                if (stretchSynth != null) {
+                    val started = startCustomSynthAudioLocked(
+                        attributes = attributes,
+                        sessionToken = sessionToken,
+                        config = stretchSynth,
+                        useLiveSynthStudioConfig = false
+                    )
+                    if (started) return
+                }
+            }
+            AlertAudioRole.AUTO_ALARM -> {
+                val alarmSynth = toneConfig.resolveAutoAlarmSynthConfig(synthConfig)
+                if (alarmSynth != null) {
+                    val followLiveStudio = toneConfig.autoAlarmTone == AutoAlarmTonePreset.CUSTOM_SYNTH ||
+                        toneConfig.autoAlarmTone == AutoAlarmTonePreset.SYSTEM_DEFAULT
+                    val started = startCustomSynthAudioLocked(
+                        attributes = attributes,
+                        sessionToken = sessionToken,
+                        config = alarmSynth,
+                        useLiveSynthStudioConfig = followLiveStudio
+                    )
+                    if (started) return
+                }
+            }
+            AlertAudioRole.TIMER -> {
+                if (synthConfig.useCustomSynthAudio) {
+                    val started = startCustomSynthAudioLocked(
+                        attributes = attributes,
+                        sessionToken = sessionToken,
+                        config = synthConfig,
+                        useLiveSynthStudioConfig = true
+                    )
+                    if (started) return
+                }
+            }
         }
 
-        val uris = resolveCandidateAlarmUris(context)
+        val uris = resolveCandidateAlarmUris(context, audioRole)
 
         // 1. Primary: MediaPlayer trying actual alarm/ringtone/notification URIs
         for (uri in uris) {
@@ -651,7 +727,8 @@ object TimerAlertController {
     private fun startCustomSynthAudioLocked(
         attributes: AudioAttributes,
         sessionToken: Long,
-        config: CustomSynthAlertConfig
+        config: CustomSynthAlertConfig,
+        useLiveSynthStudioConfig: Boolean = true
     ): Boolean {
         val track = buildPcmAudioTrack(attributes) ?: return false
         activeAudioTrack = track
@@ -661,7 +738,11 @@ object TimerAlertController {
                 track.play()
                 var cycle = 0
                 while (isActive && isSessionActive(sessionToken)) {
-                    val liveConfig = AudioSynthPreferences.config.value
+                    val liveConfig = if (useLiveSynthStudioConfig) {
+                        AudioSynthPreferences.config.value
+                    } else {
+                        config
+                    }
                     val phrase = AudioSynthPcmGenerator.generatePhraseSamples(liveConfig, cycleIndex = cycle)
                     var offset = 0
                     val chunkSize = 2048
@@ -699,6 +780,15 @@ object TimerAlertController {
     private fun stopPreviewLocked() {
         previewSynthJob?.cancel()
         previewSynthJob = null
+        previewRingtoneJob?.cancel()
+        previewRingtoneJob = null
+        try {
+            previewRingtone?.stop()
+        } catch (_: Exception) {
+            // Ignore
+        } finally {
+            previewRingtone = null
+        }
         try {
             previewAudioTrack?.apply {
                 if (playState == AudioTrack.PLAYSTATE_PLAYING) {
@@ -712,6 +802,117 @@ object TimerAlertController {
             // Ignore
         } finally {
             previewAudioTrack = null
+        }
+    }
+
+    fun stopTonePreview() {
+        synchronized(lock) {
+            stopPreviewLocked()
+        }
+    }
+
+    /**
+     * Auditions the currently selected Auto Alarm tone (built-in synth preset, Synth Studio profile,
+     * custom device ringtone URI, or default system alarm tone).
+     */
+    fun previewAutoAlarmTone(context: Context, toneConfig: AlertToneConfig) {
+        val appContext = context.applicationContext
+        initPreferences(appContext)
+        val baseSynth = AudioSynthPreferences.config.value
+        val synthConfig = toneConfig.resolveAutoAlarmSynthConfig(baseSynth)
+        if (synthConfig != null) {
+            previewSynthSound(appContext, synthConfig)
+            return
+        }
+        val customUri = if (toneConfig.autoAlarmTone == AutoAlarmTonePreset.DEVICE_RINGTONE) {
+            toneConfig.autoAlarmCustomUri
+        } else {
+            ""
+        }
+        previewSystemOrCustomRingtone(
+            context = appContext,
+            uriString = customUri,
+            fallbackRingtoneType = RingtoneManager.TYPE_ALARM,
+            durationMs = 2_600L
+        )
+    }
+
+    /**
+     * Auditions the currently selected Stretch Break notification tone (gentle synth chime,
+     * custom device notification sound, default notification tone, or gentle vibration when muted).
+     */
+    fun previewStretchBreakTone(context: Context, toneConfig: AlertToneConfig) {
+        val appContext = context.applicationContext
+        initPreferences(appContext)
+        if (toneConfig.isStretchBreakMuted()) {
+            stopTonePreview()
+            ChronoAlarmReceiver.triggerGentleVibration(appContext)
+            return
+        }
+        val synthConfig = toneConfig.resolveStretchBreakSynthConfig(AudioSynthPreferences.config.value)
+        if (synthConfig != null) {
+            previewSynthSound(appContext, synthConfig)
+            return
+        }
+        val customUri = if (toneConfig.stretchBreakTone == StretchBreakTonePreset.DEVICE_NOTIFICATION) {
+            toneConfig.stretchBreakCustomUri
+        } else {
+            ""
+        }
+        previewSystemOrCustomRingtone(
+            context = appContext,
+            uriString = customUri,
+            fallbackRingtoneType = RingtoneManager.TYPE_NOTIFICATION,
+            durationMs = 2_000L
+        )
+    }
+
+    private fun previewSystemOrCustomRingtone(
+        context: Context,
+        uriString: String,
+        fallbackRingtoneType: Int,
+        durationMs: Long
+    ) {
+        synchronized(lock) {
+            stopPreviewLocked()
+            val candidateUris = buildList {
+                if (uriString.isNotBlank()) {
+                    runCatching { Uri.parse(uriString) }.getOrNull()?.let { add(it) }
+                }
+                runCatching { RingtoneManager.getActualDefaultRingtoneUri(context, fallbackRingtoneType) }
+                    .getOrNull()?.let { if (it !in this) add(it) }
+                runCatching { RingtoneManager.getDefaultUri(fallbackRingtoneType) }
+                    .getOrNull()?.let { if (it !in this) add(it) }
+            }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            for (uri in candidateUris) {
+                try {
+                    val ringtone = RingtoneManager.getRingtone(context, uri)
+                    if (ringtone != null) {
+                        ringtone.audioAttributes = attrs
+                        ringtone.play()
+                        previewRingtone = ringtone
+                        previewRingtoneJob = scope.launch {
+                            delay(durationMs)
+                            synchronized(lock) {
+                                if (previewRingtone === ringtone) {
+                                    try {
+                                        ringtone.stop()
+                                    } catch (_: Exception) {
+                                    }
+                                    previewRingtone = null
+                                }
+                            }
+                        }
+                        return
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Preview ringtone failed for $uri", e)
+                }
+            }
         }
     }
 

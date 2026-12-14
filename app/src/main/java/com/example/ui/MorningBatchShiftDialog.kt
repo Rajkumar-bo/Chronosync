@@ -97,6 +97,8 @@ fun MorningBatchShiftDialog(
     tagSchedules: List<ScheduleItem>,
     preselectedIds: Set<String> = emptySet(),
     accentColor: Color,
+    maxStudyMinutes: Int = HealthLimitPreferences.DEFAULT_MAX_STUDY_MINUTES,
+    stretchBreakMinutes: Int = HealthLimitPreferences.DEFAULT_STRETCH_BREAK_MINUTES,
     onDismiss: () -> Unit,
     onOpenAdvancedSheet: (Set<String>) -> Unit,
     onApplyBatchShift: (
@@ -181,14 +183,18 @@ fun MorningBatchShiftDialog(
         selectedItems,
         eveningStartMinutes,
         healthMode,
-        avoidConflicts
+        avoidConflicts,
+        maxStudyMinutes,
+        stretchBreakMinutes
     ) {
         MorningReschedulePlanner.buildEveningSlidePlan(
             tagItems = tagSchedules,
             selectedItems = selectedItems,
             eveningStartMinutes = eveningStartMinutes,
             healthMode = healthMode,
-            avoidConflicts = avoidConflicts
+            avoidConflicts = avoidConflicts,
+            maxStudyMinutes = maxStudyMinutes,
+            stretchBreakMinutes = stretchBreakMinutes
         )
     }
 

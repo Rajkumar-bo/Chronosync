@@ -166,6 +166,7 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
     companion object {
         const val CHANNEL_ID = "chronosync_alerts_v2"
         const val CHANNEL_EARLY_ALERT_ID = "chronosync_early_alerts"
+        const val CHANNEL_STRETCH_BREAK_ID = "chronosync_stretch_breaks_v1"
         const val CHANNEL_STATUS_ID = "chronosync_active_status_v1"
         const val CHANNEL_LIVE_TIMER_ID = "chronosync_live_timer_v2"
 
@@ -290,6 +291,21 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                     manager.createNotificationChannel(earlyChannel)
                 }
 
+                if (manager.getNotificationChannel(CHANNEL_STRETCH_BREAK_ID) == null) {
+                    val stretchChannel = NotificationChannel(
+                        CHANNEL_STRETCH_BREAK_ID,
+                        "Ergonomic Stretch Break Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Posture & stretch break notifications using your selected custom stretch break tone"
+                        enableVibration(true)
+                        vibrationPattern = longArrayOf(0L, 140L, 110L, 140L)
+                        // Sound is played directly via TimerAlertController using AlertTonePreferences so custom tones never double-play
+                        setSound(null, null)
+                    }
+                    manager.createNotificationChannel(stretchChannel)
+                }
+
                 if (manager.getNotificationChannel(CHANNEL_STATUS_ID) == null) {
                     val statusChannel = NotificationChannel(
                         CHANNEL_STATUS_ID,
@@ -377,10 +393,18 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val title = if (isSnoozed) {
-                "Gentle Reminder • Starting Soon"
-            } else {
-                "Upcoming in 10 min"
+            AlertTonePreferences.init(context.applicationContext)
+            val isStretchBreak = AlertToneConfig.isStretchBreakAlert(
+                alertId = scheduleId,
+                label = label
+            )
+            val targetChannelId = if (isStretchBreak) CHANNEL_STRETCH_BREAK_ID else CHANNEL_EARLY_ALERT_ID
+
+            val title = when {
+                isStretchBreak && isSnoozed -> "Ergonomic Stretch Break • Snoozed"
+                isStretchBreak -> "Ergonomic Stretch Break"
+                isSnoozed -> "Gentle Reminder • Starting Soon"
+                else -> "Upcoming in 10 min"
             }
             val body = if (eventTimeText.isNotBlank()) {
                 "$label starts at $eventTimeText"
@@ -388,17 +412,16 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                 label
             }
 
-            val builder = NotificationCompat.Builder(context, CHANNEL_EARLY_ALERT_ID)
+            val builder = NotificationCompat.Builder(context, targetChannelId)
                 .setSmallIcon(R.drawable.ic_notif_alarm)
                 .setColor(COLOR_ALARM_ACCENT)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setPriority(if (isStretchBreak) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
                 .setCategory(NotificationCompat.CATEGORY_EVENT)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(false)
-                .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
                 .setVibrate(longArrayOf(0L, 140L, 110L, 140L))
                 .setContentIntent(openPendingIntent)
                 .addAction(
@@ -412,8 +435,18 @@ class ChronoAlarmReceiver : BroadcastReceiver() {
                     dismissPendingIntent
                 )
 
+            if (!isStretchBreak) {
+                builder.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+            }
+
             try {
                 NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+                if (isStretchBreak) {
+                    TimerAlertController.previewStretchBreakTone(
+                        context = context,
+                        toneConfig = AlertTonePreferences.config.value
+                    )
+                }
             } catch (_: SecurityException) {
                 // Gracefully skip if notification permission revoked
             }

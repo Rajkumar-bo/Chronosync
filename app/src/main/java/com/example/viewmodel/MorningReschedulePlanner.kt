@@ -75,7 +75,9 @@ object MorningReschedulePlanner {
         "seated", "sitting", "sit ", "study", "desk", "pyq", "revision",
         "recap", "coding", "reading", "read ", "homework", "assignment",
         "maths", "math", "data structures", "coa", "dstl", "solve",
-        "practice", "deep work", "focus", "exam", "chapter", "lecture"
+        "practice", "deep work", "focus", "exam", "chapter", "lecture",
+        "physics", "chemistry", "biology", "lab", "problems", "numericals",
+        "notes", "science", "english", "code", "development"
     )
 
     private val nonSittingKeywords = listOf(
@@ -109,16 +111,16 @@ object MorningReschedulePlanner {
     fun isSittingSchedule(item: ScheduleItem): Boolean {
         if (!isMorningSchedule(item)) return false
         val text = "${item.title} ${item.notes}".lowercase(Locale.US)
-        if (text.contains("seated") || text.contains("sitting") || text.contains("max 30m seated")) {
-            return true
-        }
         if (nonSittingKeywords.any { text.contains(it) }) {
             return false
+        }
+        if (text.contains("seated") || text.contains("sitting") || text.contains("max 30m seated")) {
+            return true
         }
         if (strongSittingKeywords.any { text.contains(it) }) {
             return true
         }
-        return item.durationMinutes >= 15L
+        return false
     }
 
     fun looksLikeSleep(item: ScheduleItem): Boolean {
@@ -129,6 +131,18 @@ object MorningReschedulePlanner {
     fun isFlexibleLeisureSlot(item: ScheduleItem): Boolean {
         val text = "${item.title} ${item.notes}".lowercase(Locale.US)
         return flexibleLeisureKeywords.any { text.contains(it) }
+    }
+
+    fun sanitizeTitleForShift(title: String, targetSectionLabel: String): String {
+        var clean = title.trim()
+        val lower = clean.lowercase(Locale.US)
+        if (lower.contains("morning")) {
+            clean = clean.replace(Regex("(?i)morning"), targetSectionLabel)
+        }
+        if (lower.contains("am")) {
+            clean = clean.replace(Regex("(?i)\\b(am)\\b"), "PM")
+        }
+        return clean
     }
 
     fun morningCandidates(tagItems: List<ScheduleItem>): List<ScheduleItem> {
@@ -204,7 +218,9 @@ object MorningReschedulePlanner {
         selectedItems: List<ScheduleItem>,
         eveningStartMinutes: Long,
         healthMode: SittingHealthMode = SittingHealthMode.HEALTHY_30_MIN,
-        avoidConflicts: Boolean = true
+        avoidConflicts: Boolean = true,
+        maxStudyMinutes: Int? = null,
+        stretchBreakMinutes: Int? = null
     ): RecommendedReschedulePlan? {
         val clampedStart = eveningStartMinutes.coerceIn(960L, 1320L)
         val plan = buildCustomPlan(
@@ -212,12 +228,16 @@ object MorningReschedulePlanner {
             selectedItems = selectedItems,
             customStartMinutes = clampedStart,
             healthMode = healthMode,
-            avoidConflicts = avoidConflicts
+            avoidConflicts = avoidConflicts,
+            maxStudyMinutes = maxStudyMinutes,
+            stretchBreakMinutes = stretchBreakMinutes
         ) ?: return null
+        val effectiveMax = maxStudyMinutes ?: healthMode.maxSittingMinutes?.toInt() ?: 30
+        val effectiveBreak = stretchBreakMinutes ?: healthMode.standBreakMinutes.toInt()
         return plan.copy(
             preset = ReschedulePresetKind.EVENING_FOCUS,
             title = "Evening Slide (${formatTime12h(clampedStart)})",
-            subtitle = "${healthMode.shortLabel} • ${plan.windowSummary}",
+            subtitle = "${effectiveMax}m max study + ${effectiveBreak}m break • ${plan.windowSummary}",
             badgeText = "1-Click Evening",
             isRecommended = true
         )
@@ -351,7 +371,9 @@ object MorningReschedulePlanner {
         selectedItems: List<ScheduleItem>,
         customStartMinutes: Long,
         healthMode: SittingHealthMode,
-        avoidConflicts: Boolean
+        avoidConflicts: Boolean,
+        maxStudyMinutes: Int? = null,
+        stretchBreakMinutes: Int? = null
     ): RecommendedReschedulePlan? {
         val orderedSelected = selectedItems
             .sortedWith(compareBy<ScheduleItem>({ it.timeMinutes }, { it.sortOrder }))
@@ -360,11 +382,16 @@ object MorningReschedulePlanner {
         val selectedIds = orderedSelected.map { it.id }.toSet()
         val busyAnchors = if (avoidConflicts) extractFixedBusyIntervals(tagItems, selectedIds) else emptyList()
         val clampedStart = customStartMinutes.coerceIn(0L, 1420L)
+
+        val effectiveMaxSitting = maxStudyMinutes?.toLong() ?: healthMode.maxSittingMinutes
+        val effectiveStandBreak = stretchBreakMinutes?.toLong() ?: healthMode.standBreakMinutes
+
         val slots = placeItemsInWindows(
             items = orderedSelected,
             windows = listOf(clampedStart..1425L),
             busyIntervals = busyAnchors,
-            healthMode = healthMode,
+            maxSittingMinutes = effectiveMaxSitting,
+            standBreakMinutes = effectiveStandBreak,
             avoidConflicts = avoidConflicts
         )
         val sleepStart = findSleepCutoffMinutes(tagItems, selectedIds)
@@ -373,7 +400,7 @@ object MorningReschedulePlanner {
         return buildPlanModel(
             preset = ReschedulePresetKind.CUSTOM,
             title = "Custom (${formatTime12h(clampedStart)} start)",
-            subtitle = "${healthMode.shortLabel} • ${formatRange(slots)}",
+            subtitle = "${effectiveMaxSitting ?: "Orig"}m study cap + ${effectiveStandBreak}m break • ${formatRange(slots)}",
             badgeText = "Custom",
             isRecommended = false,
             healthMode = healthMode,
@@ -495,7 +522,8 @@ object MorningReschedulePlanner {
         items: List<ScheduleItem>,
         windows: List<LongRange>,
         busyIntervals: List<LongRange>,
-        healthMode: SittingHealthMode,
+        maxSittingMinutes: Long?,
+        standBreakMinutes: Long,
         avoidConflicts: Boolean
     ): List<RescheduledSlotPreview> {
         if (items.isEmpty()) return emptyList()
@@ -510,7 +538,7 @@ object MorningReschedulePlanner {
             val isBreak = isBreakSchedule(item)
             val newDur = when {
                 isBreak -> origDur.coerceIn(1L, 30L)
-                healthMode.maxSittingMinutes != null -> origDur.coerceAtMost(healthMode.maxSittingMinutes)
+                maxSittingMinutes != null -> origDur.coerceAtMost(maxSittingMinutes)
                 else -> origDur
             }
 
@@ -538,7 +566,7 @@ object MorningReschedulePlanner {
                 }
             }
 
-            val gapAfter = if (isBreak) 0L else healthMode.standBreakMinutes
+            val gapAfter = if (isBreak) 0L else standBreakMinutes
             val finalStart = (placedStart ?: maxOf(cursor, lastPlacedEnd))
                 .coerceIn(0L, (1439L - newDur).coerceAtLeast(0L))
             lastPlacedEnd = (finalStart + newDur + gapAfter).coerceAtMost(1435L)
@@ -557,6 +585,21 @@ object MorningReschedulePlanner {
 
         return result
     }
+
+    private fun placeItemsInWindows(
+        items: List<ScheduleItem>,
+        windows: List<LongRange>,
+        busyIntervals: List<LongRange>,
+        healthMode: SittingHealthMode,
+        avoidConflicts: Boolean
+    ): List<RescheduledSlotPreview> = placeItemsInWindows(
+        items = items,
+        windows = windows,
+        busyIntervals = busyIntervals,
+        maxSittingMinutes = healthMode.maxSittingMinutes,
+        standBreakMinutes = healthMode.standBreakMinutes,
+        avoidConflicts = avoidConflicts
+    )
 
     fun sectionLabelForTime(timeMinutes: Long): String {
         val m = timeMinutes.coerceIn(0L, 1439L)

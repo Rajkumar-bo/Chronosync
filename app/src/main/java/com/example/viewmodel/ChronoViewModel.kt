@@ -795,8 +795,10 @@ class ChronoViewModel(
 
             slots.forEach { slot ->
                 val item = slot.item
+                val sanitizedTitle = MorningReschedulePlanner.sanitizeTitleForShift(item.title, slot.targetSectionLabel)
                 val updateRes = repository.updateScheduleItem(
                     scheduleId = item.id,
+                    title = sanitizedTitle,
                     timeMinutes = slot.newTimeMinutes,
                     durationMinutes = slot.newDurationMinutes,
                     enabled = true,
@@ -813,13 +815,13 @@ class ChronoViewModel(
                                     alarmId = alarm.id,
                                     enabled = true,
                                     timeMinutes = triggerMin,
-                                    label = item.title
+                                    label = sanitizedTitle
                                 ).onSuccess {
                                     scheduleAlarmIfAllowed(
                                         alarm.copy(
                                             enabled = true,
                                             timeMinutes = triggerMin,
-                                            label = item.title
+                                            label = sanitizedTitle
                                         )
                                     )
                                     syncedAlarmCount++
@@ -827,7 +829,7 @@ class ChronoViewModel(
                             }
                         } else if (prefs.autoAlarmEnabled && item.autoAlarm) {
                             repository.addAlarm(
-                                label = item.title,
+                                label = sanitizedTitle,
                                 timeMinutes = triggerMin,
                                 enabled = true,
                                 fromSchedule = true,
@@ -855,7 +857,7 @@ class ChronoViewModel(
                         } else if (prefs.autoTimerEnabled && item.autoTimer) {
                             val canonicalTag = ScheduledMultiTimerPlanner.canonicalTagId(item.tagId, customTags) ?: item.tagId
                             repository.addTimer(
-                                label = item.title,
+                                label = sanitizedTitle,
                                 durationSeconds = newDurSec,
                                 selectedForBatch = true,
                                 fromSchedule = true,

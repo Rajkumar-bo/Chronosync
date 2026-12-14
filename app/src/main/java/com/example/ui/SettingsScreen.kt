@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
@@ -79,6 +80,7 @@ import com.example.updater.GitHubUpdateCheckResult
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -129,7 +131,11 @@ fun SettingsScreen(
     onToggleGitHubAutoUpdate: (Boolean) -> Unit = {},
     onChangeGitHubCheckIntervalMinutes: (Int) -> Unit = {},
     onCheckGitHubUpdateNow: () -> Unit = {},
-    onInstallGitHubUpdateNow: () -> Unit = {}
+    onInstallGitHubUpdateNow: () -> Unit = {},
+    maxStudyMinutes: Int = HealthLimitPreferences.DEFAULT_MAX_STUDY_MINUTES,
+    stretchBreakMinutes: Int = HealthLimitPreferences.DEFAULT_STRETCH_BREAK_MINUTES,
+    onChangeMaxStudyMinutes: (Int) -> Unit = {},
+    onChangeStretchBreakMinutes: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptics = rememberChronoHaptics()
@@ -865,12 +871,125 @@ fun SettingsScreen(
             )
         }
 
+        // Custom Auto Alarm & Stretch Break Notification Tones
+        item {
+            AlertToneSettingsCard(
+                accentColor = settingsAccent,
+                initiallyExpanded = true
+            )
+        }
+
         // Custom Audio Synthesizer & Haptic Vibration Pattern Studio
         item {
             AudioSynthStudioCard(
                 accentColor = settingsAccent,
                 initiallyExpanded = false
             )
+        }
+
+        // Posture & Evening Study Health Limits Card
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .threeDDepthCard(accentColor = settingsAccent, cornerRadius = 20.dp, elevation = 8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ThreeDOrbIconBadge(
+                            icon = androidx.compose.material.icons.Icons.Filled.HealthAndSafety,
+                            tint = settingsAccent,
+                            contentDescription = null,
+                            size = 40.dp,
+                            iconSize = 20.dp
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Evening Study Posture & Health Limits", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Restrict continuous sitting & enforce ergonomic stretch breaks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    // Max Continuous Study Slider
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Max Continuous Study Block",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "${maxStudyMinutes}m",
+                                fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = settingsAccent
+                            )
+                        }
+                        androidx.compose.material3.Slider(
+                            value = maxStudyMinutes.toFloat(),
+                            onValueChange = { onChangeMaxStudyMinutes(it.roundToInt()) },
+                            valueRange = 15f..60f,
+                            steps = 8,
+                            colors = androidx.compose.material3.SliderDefaults.colors(
+                                thumbColor = settingsAccent,
+                                activeTrackColor = settingsAccent,
+                                inactiveTrackColor = settingsAccent.copy(alpha = 0.24f)
+                            ),
+                            modifier = Modifier.testTag("health_limit_max_study_slider")
+                        )
+                    }
+
+                    // Mandatory Ergonomic Stretch Break Slider
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Mandatory Ergonomic Stretch Break",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "${stretchBreakMinutes}m",
+                                fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = settingsAccent
+                            )
+                        }
+                        androidx.compose.material3.Slider(
+                            value = stretchBreakMinutes.toFloat(),
+                            onValueChange = { onChangeStretchBreakMinutes(it.roundToInt()) },
+                            valueRange = 3f..15f,
+                            steps = 4,
+                            colors = androidx.compose.material3.SliderDefaults.colors(
+                                thumbColor = settingsAccent,
+                                activeTrackColor = settingsAccent,
+                                inactiveTrackColor = settingsAccent.copy(alpha = 0.24f)
+                            ),
+                            modifier = Modifier.testTag("health_limit_stretch_break_slider")
+                        )
+                    }
+                }
+            }
         }
 
         // Appearance Mode Card
