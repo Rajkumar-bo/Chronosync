@@ -17,6 +17,7 @@ import com.example.data.CustomTag
 import com.example.data.ScheduleItem
 import com.example.data.formatTime12h
 import com.example.data.todayDateKey
+import com.example.viewmodel.PomodoroSessionState
 import com.example.viewmodel.ScheduledMultiTimerPlanner
 import com.example.widget.ChronoSyncWidgetProvider
 import com.example.widget.ChronoWidgetSnapshotBuilder
@@ -33,6 +34,9 @@ private const val KEY_ISOLATE_OTHER_TAGS = "isolate_other_tags_enabled"
 private const val EARLY_ALERT_LEAD_MINUTES = 10L
 
 class AlarmScheduler(private val context: Context) {
+
+    internal val appContext: Context
+        get() = context.applicationContext
 
     init {
         TimerAlertController.initPreferences(context)
@@ -238,7 +242,8 @@ class AlarmScheduler(private val context: Context) {
         activeTimers: List<ActiveTimerRun>,
         customTags: List<CustomTag>,
         nowEpochMillis: Long = System.currentTimeMillis(),
-        force: Boolean = false
+        force: Boolean = false,
+        pomodoroState: PomodoroSessionState? = null
     ) {
         val nowMinutes = ScheduledMultiTimerPlanner.currentSecondsOfDay(nowEpochMillis) / 60L
         val snapshot = ChronoWidgetSnapshotBuilder.buildSnapshot(
@@ -247,7 +252,8 @@ class AlarmScheduler(private val context: Context) {
             customTags = customTags,
             nowEpochMillis = nowEpochMillis,
             nowMinutesOfDay = nowMinutes,
-            todayKey = todayDateKey(nowEpochMillis)
+            todayKey = todayDateKey(nowEpochMillis),
+            pomodoroState = pomodoroState
         )
         val changed = ChronoWidgetStore.saveSnapshotIfChanged(
             context = context,

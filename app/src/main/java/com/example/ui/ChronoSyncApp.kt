@@ -130,6 +130,7 @@ import com.example.updater.AutoSyncAndUpdatePreferences
 import com.example.updater.DevUpdater
 import com.example.updater.GitHubUpdateCheckResult
 import com.example.viewmodel.ChronoViewModel
+import com.example.viewmodel.ScheduledMultiTimerPlanner
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
@@ -332,7 +333,9 @@ private fun AuthenticatedChronoWorkspace(
     val lastSyncStatus by viewModel.lastSyncStatus.collectAsStateWithLifecycle()
     val isAutoSyncing by viewModel.isAutoSyncing.collectAsStateWithLifecycle()
     val cloudSyncIntervalMinutes by viewModel.cloudSyncIntervalMinutes.collectAsStateWithLifecycle()
-    val canUndoMorningReschedule by viewModel.canUndoMorningReschedule.collectAsStateWithLifecycle()
+    val conflictResolutionState by viewModel.conflictResolutionState.collectAsStateWithLifecycle()
+    val pomodoroState by viewModel.pomodoroState.collectAsStateWithLifecycle()
+    val scheduleChangeHistory by viewModel.scheduleChangeHistory.collectAsStateWithLifecycle()
 
     // Initialize saved Google Cloud Auto-Sync check interval & honor pending Guest -> Google auto-sync request
     LaunchedEffect(context, isGuestMode) {
@@ -444,8 +447,51 @@ private fun AuthenticatedChronoWorkspace(
     }
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.SCHEDULES) }
-    var selectedTagId by rememberSaveable { mutableStateOf(BuiltInTags.COLLEGE) }
+    val initialActiveTagId = remember(autoStartTagId, activeTimers, pomodoroState.linkedTagId) {
+        autoStartTagId?.takeIf { it.isNotBlank() }
+            ?: activeTimers.firstOrNull { !it.finished && it.running && it.tagId.isNotBlank() }?.tagId
+            ?: pomodoroState.linkedTagId?.takeIf { pomodoroState.running && it.isNotBlank() }
+            ?: BuiltInTags.COLLEGE
+    }
+    var selectedTagId by rememberSaveable { mutableStateOf(initialActiveTagId) }
+    var hasResolvedInitialActiveSection by rememberSaveable { mutableStateOf(false) }
     var clockSubTab by rememberSaveable { mutableIntStateOf(0) }
+
+    LaunchedEffect(
+        schedulesState,
+        customTagsState,
+        autoStartTagId,
+        activeTimers,
+        pomodoroState.linkedTagId,
+        pomodoroState.running,
+        hasResolvedInitialActiveSection
+    ) {
+        if (hasResolvedInitialActiveSection) return@LaunchedEffect
+        val schedules = (schedulesState as? UiState.Success)?.data ?: return@LaunchedEffect
+        val customTags = (customTagsState as? UiState.Success)?.data ?: return@LaunchedEffect
+        val runningCandidate = autoStartTagId?.takeIf { it.isNotBlank() }
+            ?: activeTimers.firstOrNull { !it.finished && it.running && it.tagId.isNotBlank() }?.tagId
+            ?: pomodoroState.linkedTagId?.takeIf { pomodoroState.running && it.isNotBlank() }
+        val resolvedTag = when {
+            runningCandidate != null ->
+                ScheduledMultiTimerPlanner.canonicalTagId(runningCandidate, customTags) ?: selectedTagId
+            schedules.any { it.enabled && ScheduledMultiTimerPlanner.matchesTag(selectedTagId, it.tagId, customTags) } ->
+                selectedTagId
+            else -> {
+                val fallbackTag = schedules.firstOrNull { it.enabled }?.tagId
+                    ?: schedules.firstOrNull()?.tagId
+                if (!fallbackTag.isNullOrBlank()) {
+                    ScheduledMultiTimerPlanner.canonicalTagId(fallbackTag, customTags) ?: selectedTagId
+                } else {
+                    selectedTagId
+                }
+            }
+        }
+        if (resolvedTag.isNotBlank()) {
+            selectedTagId = resolvedTag
+        }
+        hasResolvedInitialActiveSection = true
+    }
 
     LaunchedEffect(requestedTab) {
         when (requestedTab) {
@@ -527,7 +573,10 @@ private fun AuthenticatedChronoWorkspace(
         }
     }
 
-    // BackHandler for non-root custom state tabs
+    // BackHandler for non-root custom state tabs & Macro History section
+    BackHandler(enabled = currentTab == MainTab.SCHEDULES && selectedTagId == SCHEDULE_HISTORY_SECTION_ID) {
+        selectedTagId = BuiltInTags.COLLEGE
+    }
     BackHandler(enabled = currentTab != MainTab.SCHEDULES) {
         currentTab = MainTab.SCHEDULES
     }
@@ -709,6 +758,7 @@ private fun AuthenticatedChronoWorkspace(
         val targetTag = pendingFocusTagId
         if (!targetTag.isNullOrBlank()) {
             selectedTagId = targetTag
+            hasResolvedInitialActiveSection = true
             if (navigateToSchedulesOnNextFocus) {
                 currentTab = MainTab.SCHEDULES
                 navigateToSchedulesOnNextFocus = false
@@ -879,6 +929,7 @@ private fun AuthenticatedChronoWorkspace(
         MainTab.SCHEDULES -> when (selectedTagId) {
             BuiltInTags.COLLEGE -> sectionColorScheme.college
             BuiltInTags.VACATION -> sectionColorScheme.vacation
+            SCHEDULE_HISTORY_SECTION_ID -> sectionColorScheme.tags
             else -> sectionColorScheme.tags
         }
         MainTab.CLOCK -> if (clockSubTab == 0) sectionColorScheme.alarms else sectionColorScheme.timers
@@ -1027,7 +1078,10 @@ private fun AuthenticatedChronoWorkspace(
                                 when (activeTab) {
                                     MainTab.SCHEDULES -> SchedulesScreen(
                                 selectedTagId = selectedTagId,
-                                onSelectTag = { selectedTagId = it },
+                                onSelectTag = {
+                                    selectedTagId = it
+                                    hasResolvedInitialActiveSection = true
+                                },
                                 schedulesState = schedulesState,
                                 customTagsState = customTagsState,
                                 runningSessionTagId = runningSessionTagId,
@@ -1043,9 +1097,6 @@ private fun AuthenticatedChronoWorkspace(
                                 onDeleteSelected = viewModel::deleteSelectedScheduleItems,
                                 onDeleteAllInTag = viewModel::deleteAllSchedulesForTag,
                                 onDeleteAllEverywhere = viewModel::deleteAllSchedulesAcrossAllTags,
-                                canUndoMorningReschedule = canUndoMorningReschedule,
-                                onRescheduleMorningSchedules = viewModel::rescheduleMorningSchedules,
-                                onUndoLastMorningReschedule = viewModel::undoLastMorningReschedule,
                                 onSetAlarmFromSchedule = viewModel::setAlarmFromSchedule,
                                 onSetTimerFromSchedule = { item ->
                                     viewModel.selectTimerTag(item.tagId)
@@ -1072,6 +1123,45 @@ private fun AuthenticatedChronoWorkspace(
                                 onRequestAiTagSuggestion = viewModel::requestAiTagSuggestion,
                                 onClearAiTagSuggestion = viewModel::clearAiTagSuggestion,
                                 onCreateSuggestedCustomTag = viewModel::createSuggestedCustomTag,
+                                conflictResolutionState = conflictResolutionState,
+                                onAnalyzeConflictsWithAi = viewModel::analyzeScheduleConflictsWithAi,
+                                onClearConflictResolution = viewModel::clearConflictResolutionState,
+                                onApplyConflictOption = viewModel::applyAiConflictResolutionOption,
+                                pomodoroState = pomodoroState,
+                                onTogglePomodoroStartPause = {
+                                    if (!pomodoroState.running &&
+                                        !notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.togglePomodoroStartPause()
+                                        }
+                                    } else {
+                                        viewModel.togglePomodoroStartPause()
+                                    }
+                                },
+                                onResetPomodoroPhase = viewModel::resetPomodoroPhase,
+                                onSkipPomodoroPhase = viewModel::skipPomodoroPhase,
+                                onAddMinutesToPomodoro = viewModel::addMinutesToPomodoro,
+                                onSelectPomodoroPreset = viewModel::selectPomodoroPreset,
+                                onSelectClassForPomodoro = { item, autoStart ->
+                                    if (autoStart &&
+                                        !notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.selectClassForPomodoro(item, true)
+                                        }
+                                    } else {
+                                        viewModel.selectClassForPomodoro(item, autoStart)
+                                    }
+                                },
+                                onMarkPomodoroClassDone = viewModel::markPomodoroClassDone,
+                                scheduleChangeHistory = scheduleChangeHistory,
+                                onRestoreScheduleHistoryEntry = viewModel::restoreScheduleHistoryEntry,
+                                onClearScheduleChangeHistory = viewModel::clearScheduleChangeHistory,
                                 darkTheme = activeDarkTheme,
                                 onToggleTheme = handleToggleTheme,
                                 onScrollDownHideBars = {
@@ -1224,7 +1314,39 @@ private fun AuthenticatedChronoWorkspace(
                                 onTogglePersistentScreenAlert = viewModel::setPersistentScreenAlertEnabled,
                                 onOpenFullScreenIntentSettings = viewModel::openFullScreenIntentSettings,
                                 darkTheme = activeDarkTheme,
-                                onToggleTheme = handleToggleTheme
+                                onToggleTheme = handleToggleTheme,
+                                pomodoroState = pomodoroState,
+                                onTogglePomodoroStartPause = {
+                                    if (!pomodoroState.running &&
+                                        !notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.togglePomodoroStartPause()
+                                        }
+                                    } else {
+                                        viewModel.togglePomodoroStartPause()
+                                    }
+                                },
+                                onResetPomodoroPhase = viewModel::resetPomodoroPhase,
+                                onSkipPomodoroPhase = viewModel::skipPomodoroPhase,
+                                onAddMinutesToPomodoro = viewModel::addMinutesToPomodoro,
+                                onSelectPomodoroPreset = viewModel::selectPomodoroPreset,
+                                onSelectClassForPomodoro = { item, autoStart ->
+                                    if (autoStart &&
+                                        !notificationsGranted &&
+                                        NotificationPermissionHelper.requiresRuntimePermission() &&
+                                        !notificationsPermanentlyDenied
+                                    ) {
+                                        requestNotificationsForTimers(showRationaleIfNeeded = false) {
+                                            viewModel.selectClassForPomodoro(item, true)
+                                        }
+                                    } else {
+                                        viewModel.selectClassForPomodoro(item, autoStart)
+                                    }
+                                },
+                                onMarkPomodoroClassDone = viewModel::markPomodoroClassDone
                             )
 
                             MainTab.ANALYTICS -> AnalyticsDashboardScreen(

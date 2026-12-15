@@ -21,6 +21,7 @@ import com.example.data.ChronoDataSource
 import com.example.data.CustomTag
 import com.example.data.ScheduleDraft
 import com.example.data.ScheduleItem
+import com.example.data.ScheduleConflictAiService
 import com.example.data.SectionKey
 import com.example.data.TimerItem
 import com.example.data.UiState
@@ -28,6 +29,7 @@ import com.example.data.formatDurationCompact
 import com.example.data.formatTime12h
 import com.example.data.todayDateKey
 import com.example.export.ImportedScheduleBundle
+import com.example.ui.HealthLimitPreferences
 import com.example.ui.theme.NamedColorPalette
 import com.example.updater.AutoSyncAndUpdatePreferences
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -64,6 +66,13 @@ sealed interface TagSuggestionUiState {
     data class Error(val message: String) : TagSuggestionUiState
 }
 
+sealed interface ConflictResolutionUiState {
+    data object Idle : ConflictResolutionUiState
+    data object Loading : ConflictResolutionUiState
+    data class Success(val response: AiConflictResolutionResponse) : ConflictResolutionUiState
+    data class Error(val message: String) : ConflictResolutionUiState
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChronoViewModel(
     private val repository: ChronoDataSource,
@@ -85,8 +94,153 @@ class ChronoViewModel(
     private val _pendingFocusTagId = MutableStateFlow<String?>(null)
     val pendingFocusTagId: StateFlow<String?> = _pendingFocusTagId.asStateFlow()
 
+    private val conflictAiService = ScheduleConflictAiService()
+    private val _conflictResolutionState = MutableStateFlow<ConflictResolutionUiState>(ConflictResolutionUiState.Idle)
+    val conflictResolutionState: StateFlow<ConflictResolutionUiState> = _conflictResolutionState.asStateFlow()
+    private var conflictAnalysisJob: Job? = null
+
     fun consumePendingFocusTagId() {
         _pendingFocusTagId.value = null
+    }
+
+    fun clearConflictResolutionState() {
+        conflictAnalysisJob?.cancel()
+        conflictAnalysisJob = null
+        _conflictResolutionState.value = ConflictResolutionUiState.Idle
+    }
+
+    fun analyzeScheduleConflictsWithAi(
+        scopeSchedules: List<ScheduleItem>,
+        report: ScheduleConflictReport,
+        maxStudyMinutes: Int,
+        stretchBreakMinutes: Int
+    ) {
+        if (!report.hasConflicts) {
+            _conflictResolutionState.value = ConflictResolutionUiState.Idle
+            return
+        }
+        conflictAnalysisJob?.cancel()
+        val customTags = currentCustomTags()
+        conflictAnalysisJob = viewModelScope.launch {
+            _conflictResolutionState.value = ConflictResolutionUiState.Loading
+            try {
+                val result = conflictAiService.suggestConflictResolutions(
+                    schedules = scopeSchedules,
+                    conflicts = report.conflicts,
+                    freeGaps = report.freeGaps,
+                    customTags = customTags,
+                    maxStudyMinutes = maxStudyMinutes,
+                    stretchBreakMinutes = stretchBreakMinutes
+                )
+                result.fold(
+                    onSuccess = { response ->
+                        _conflictResolutionState.value = ConflictResolutionUiState.Success(response)
+                    },
+                    onFailure = { error ->
+                        _conflictResolutionState.value = ConflictResolutionUiState.Error(
+                            error.localizedMessage ?: "Failed to analyze conflicts with Gemini AI."
+                        )
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(VM_TAG, "Conflict analysis coroutine failed", e)
+                _conflictResolutionState.value = ConflictResolutionUiState.Error(
+                    e.localizedMessage ?: "Unexpected error analyzing schedule conflicts."
+                )
+            }
+        }
+    }
+
+    fun applyAiConflictResolutionOption(
+        option: AiConflictResolutionOption,
+        syncPhoneAlarms: Boolean = true
+    ) {
+        if (option.moves.isEmpty()) return
+        val schedulesById = currentSchedules().associateBy { it.id }
+        val affectedItems = option.moves.mapNotNull { schedulesById[it.scheduleId] }
+        if (affectedItems.isEmpty()) return
+
+        val movedIds = affectedItems.map { it.id }.toSet()
+        val today = todayDateKey()
+
+        option.moves.forEach { move ->
+            val oldKey = ScheduledMultiTimerPlanner.slotKey(today, move.scheduleId, move.originalTimeMinutes)
+            val newKey = ScheduledMultiTimerPlanner.slotKey(today, move.scheduleId, move.suggestedTimeMinutes)
+            autoCompletedScheduleKeys.remove(oldKey)
+            autoTriggeredSlotKeys.remove(oldKey)
+            dismissedSlotKeys.remove(oldKey)
+            autoCompletedScheduleKeys.remove(newKey)
+            autoTriggeredSlotKeys.remove(newKey)
+            dismissedSlotKeys.remove(newKey)
+        }
+
+        val staleRuns = _activeTimers.value.filter { it.scheduleId in movedIds }
+        if (staleRuns.isNotEmpty()) {
+            stopAndCancelTimerRuns(staleRuns)
+            _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId in movedIds }
+        }
+        lastStaleTimerSweepSignature = null
+
+        viewModelScope.launch {
+            val prefs = preferencesState.value
+            val alarmsBySchedule = currentAlarms().groupBy { it.scheduleId }
+            var movedCount = 0
+            val movedBefore = mutableListOf<ScheduleSnapshotRecord>()
+            val movedAfter = mutableListOf<ScheduleSnapshotRecord>()
+            option.moves.forEach { move ->
+                val item = schedulesById[move.scheduleId] ?: return@forEach
+                val res = repository.updateScheduleItem(
+                    scheduleId = item.id,
+                    timeMinutes = move.suggestedTimeMinutes
+                )
+                if (res.isSuccess) {
+                    movedCount++
+                    movedBefore.add(ScheduleSnapshotRecord.fromScheduleItem(item))
+                    movedAfter.add(
+                        ScheduleSnapshotRecord.fromScheduleItem(
+                            item.copy(timeMinutes = move.suggestedTimeMinutes)
+                        )
+                    )
+                    if (syncPhoneAlarms) {
+                        val triggerMin = (move.suggestedTimeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
+                        alarmsBySchedule[item.id].orEmpty().forEach { alarm ->
+                            repository.updateAlarm(
+                                alarmId = alarm.id,
+                                enabled = true,
+                                timeMinutes = triggerMin,
+                                label = item.title
+                            ).onSuccess {
+                                scheduleAlarmIfAllowed(
+                                    alarm.copy(
+                                        enabled = true,
+                                        timeMinutes = triggerMin,
+                                        label = item.title
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (movedBefore.isNotEmpty()) {
+                recordScheduleHistory(
+                    changeType = ScheduleChangeType.AI_CONFLICT_FIX,
+                    summary = "AI resolved conflict: ${option.optionTitle} ($movedCount event${if (movedCount == 1) "" else "s"})",
+                    affectedTagId = movedBefore.first().tagId,
+                    beforeSnapshots = movedBefore,
+                    afterSnapshots = movedAfter
+                )
+            }
+            _conflictResolutionState.value = ConflictResolutionUiState.Idle
+            syncScheduledTimersWithClock()
+            if (movedCount > 0) {
+                postNotice("AI resolved conflicts: rescheduled $movedCount event${if (movedCount > 1) "s" else ""}")
+            } else {
+                postNotice("Could not apply conflict reschedule")
+            }
+        }
     }
 
     private fun <T> Flow<T>.toUiState(label: String): StateFlow<UiState<T>> =
@@ -239,10 +393,19 @@ class ChronoViewModel(
     private var lastCloudSyncMillis: Long = 0L
     private var autoSyncDebounceJob: Job? = null
 
-    private val _lastRescheduleBackup = MutableStateFlow<List<ScheduleItem>>(emptyList())
-    val canUndoMorningReschedule: StateFlow<Boolean> = _lastRescheduleBackup
-        .map { it.isNotEmpty() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
+    private val pomodoroStatsPrefs = alarmScheduler.appContext.getSharedPreferences(
+        "chronosync_pomodoro_stats_v1",
+        android.content.Context.MODE_PRIVATE
+    )
+
+    private val _pomodoroState = MutableStateFlow(loadInitialPomodoroState())
+    val pomodoroState: StateFlow<PomodoroSessionState> = _pomodoroState.asStateFlow()
+
+    private val _scheduleChangeHistory = MutableStateFlow(
+        ScheduleChangeHistoryStore.load(alarmScheduler.appContext, currentUserId)
+    )
+    val scheduleChangeHistory: StateFlow<List<ScheduleChangeHistoryEntry>> =
+        _scheduleChangeHistory.asStateFlow()
 
     private val autoTriggeredSlotKeys = mutableSetOf<String>()
     private val dismissedSlotKeys = mutableSetOf<String>()
@@ -254,6 +417,55 @@ class ChronoViewModel(
 
     private var timerTickerJob: Job? = null
     private var tagSuggestionJob: Job? = null
+
+    private fun loadInitialPomodoroState(): PomodoroSessionState {
+        val today = todayDateKey()
+        val savedDate = pomodoroStatsPrefs.getString("stats_date_$currentUserId", "")
+        val sessions = if (savedDate == today) pomodoroStatsPrefs.getInt("sessions_$currentUserId", 0) else 0
+        val minutes = if (savedDate == today) pomodoroStatsPrefs.getInt("minutes_$currentUserId", 0) else 0
+        val maxStudy = HealthLimitPreferences.loadMaxStudyMinutes(alarmScheduler.appContext)
+        val stretchBreak = HealthLimitPreferences.loadStretchBreakMinutes(alarmScheduler.appContext)
+        val spec = PomodoroPlanner.computeClassFitSpec(25L, maxStudy, stretchBreak)
+        return PomodoroSessionState(
+            preset = PomodoroPreset.CLASS_FIT,
+            focusMinutes = spec.focusMinutes,
+            shortBreakMinutes = spec.shortBreakMinutes,
+            longBreakMinutes = spec.longBreakMinutes,
+            totalCyclesInSet = spec.cyclesInSet,
+            totalSeconds = spec.focusMinutes * 60L,
+            remainingSeconds = spec.focusMinutes * 60L,
+            completedFocusSessionsToday = sessions,
+            completedFocusMinutesToday = minutes
+        )
+    }
+
+    private fun persistPomodoroStats(state: PomodoroSessionState, todayKey: String = todayDateKey()) {
+        pomodoroStatsPrefs.edit()
+            .putString("stats_date_$currentUserId", todayKey)
+            .putInt("sessions_$currentUserId", state.completedFocusSessionsToday)
+            .putInt("minutes_$currentUserId", state.completedFocusMinutesToday)
+            .apply()
+    }
+
+    private fun recordScheduleHistory(
+        changeType: ScheduleChangeType,
+        summary: String,
+        affectedTagId: String,
+        beforeSnapshots: List<ScheduleSnapshotRecord>,
+        afterSnapshots: List<ScheduleSnapshotRecord>
+    ) {
+        val newEntry = ScheduleChangeHistoryEntry(
+            changeType = changeType,
+            timestampMillis = System.currentTimeMillis(),
+            summary = summary,
+            affectedTagId = affectedTagId,
+            beforeSnapshots = beforeSnapshots,
+            afterSnapshots = afterSnapshots
+        )
+        val next = ScheduleChangeHistoryPlanner.appendEntry(_scheduleChangeHistory.value, newEntry)
+        _scheduleChangeHistory.value = next
+        ScheduleChangeHistoryStore.save(alarmScheduler.appContext, currentUserId, next)
+    }
 
     private fun currentIsolatedTagId(): String? =
         if (_isolateOtherTags.value) _autoStartTagId.value?.takeIf { it.isNotBlank() } else null
@@ -382,6 +594,12 @@ class ChronoViewModel(
                 if (ready) {
                     syncScheduledTimersWithClock()
                 }
+            }
+        }
+        viewModelScope.launch {
+            schedulesState.collect { uiState ->
+                val schedules = (uiState as? UiState.Success)?.data ?: return@collect
+                autoBindPomodoroIfIdle(schedules)
             }
         }
         ensureTickerRunning()
@@ -592,6 +810,13 @@ class ChronoViewModel(
                         groupName = BuiltInTags.displayName(draft.tagId, currentCustomTags())
                     )
                 }
+                recordScheduleHistory(
+                    changeType = ScheduleChangeType.ADDED,
+                    summary = "Added \"${draft.title}\" at ${formatTime12h(draft.timeMinutes)}",
+                    affectedTagId = draft.tagId,
+                    beforeSnapshots = emptyList(),
+                    afterSnapshots = listOf(ScheduleSnapshotRecord.fromDraft(draft, id = newId))
+                )
                 val suffix = if (draft.permanent) "" else " (${draft.tempDurationHours}h temporary)"
                 postNotice("Added \"${draft.title}\"$suffix")
             }.onFailure {
@@ -604,7 +829,18 @@ class ChronoViewModel(
         viewModelScope.launch {
             val nextOrder = (currentSchedules().maxOfOrNull { it.sortOrder } ?: -1L) + 1L
             repository.addScheduleItemsBulk(drafts, nextOrder)
-                .onSuccess { count -> postNotice("Added $count schedule items") }
+                .onSuccess { count ->
+                    if (drafts.isNotEmpty()) {
+                        recordScheduleHistory(
+                            changeType = ScheduleChangeType.BULK_ADDED,
+                            summary = "Multi-added $count schedule item(s)",
+                            affectedTagId = drafts.first().tagId,
+                            beforeSnapshots = emptyList(),
+                            afterSnapshots = drafts.map { ScheduleSnapshotRecord.fromDraft(it) }
+                        )
+                    }
+                    postNotice("Added $count schedule items")
+                }
                 .onFailure { postNotice(it.localizedMessage ?: "Bulk add failed") }
         }
     }
@@ -622,6 +858,7 @@ class ChronoViewModel(
         permanent: Boolean = true,
         tempDurationHours: Long = 24L
     ) {
+        val beforeItem = currentSchedules().firstOrNull { it.id == scheduleId }
         viewModelScope.launch {
             repository.updateScheduleItem(
                 scheduleId = scheduleId,
@@ -635,17 +872,50 @@ class ChronoViewModel(
                 autoTimer = autoTimer,
                 permanent = permanent,
                 tempDurationHours = tempDurationHours
-            ).onSuccess { postNotice("Updated \"$title\"") }
-                .onFailure { postNotice(it.localizedMessage ?: "Update failed") }
+            ).onSuccess {
+                if (beforeItem != null) {
+                    val afterRecord = ScheduleSnapshotRecord(
+                        id = scheduleId,
+                        title = title,
+                        notes = notes,
+                        tagId = tagId,
+                        timeMinutes = timeMinutes,
+                        durationMinutes = durationMinutes,
+                        enabled = enabled,
+                        autoAlarm = autoAlarm,
+                        autoTimer = autoTimer,
+                        completedDate = beforeItem.completedDate,
+                        permanent = permanent,
+                        durationHours = if (permanent) 0L else tempDurationHours
+                    )
+                    recordScheduleHistory(
+                        changeType = ScheduleChangeType.EDITED,
+                        summary = "Edited \"$title\" (${formatTime12h(timeMinutes)})",
+                        affectedTagId = tagId,
+                        beforeSnapshots = listOf(ScheduleSnapshotRecord.fromScheduleItem(beforeItem)),
+                        afterSnapshots = listOf(afterRecord)
+                    )
+                }
+                postNotice("Updated \"$title\"")
+            }.onFailure { postNotice(it.localizedMessage ?: "Update failed") }
         }
     }
 
     fun toggleScheduleEnabled(item: ScheduleItem) {
+        val nextEnabled = !item.enabled
         viewModelScope.launch {
             repository.updateScheduleItem(
                 scheduleId = item.id,
-                enabled = !item.enabled
-            ).onFailure { postNotice("Failed to toggle schedule item") }
+                enabled = nextEnabled
+            ).onSuccess {
+                recordScheduleHistory(
+                    changeType = ScheduleChangeType.TOGGLED,
+                    summary = "${if (nextEnabled) "Enabled" else "Paused"} \"${item.title}\"",
+                    affectedTagId = item.tagId,
+                    beforeSnapshots = listOf(ScheduleSnapshotRecord.fromScheduleItem(item)),
+                    afterSnapshots = listOf(ScheduleSnapshotRecord.fromScheduleItem(item.copy(enabled = nextEnabled)))
+                )
+            }.onFailure { postNotice("Failed to toggle schedule item") }
         }
     }
 
@@ -692,7 +962,16 @@ class ChronoViewModel(
     fun deleteScheduleItem(item: ScheduleItem) {
         viewModelScope.launch {
             repository.deleteScheduleItem(item.id)
-                .onSuccess { postNotice("Deleted \"${item.title}\"") }
+                .onSuccess {
+                    recordScheduleHistory(
+                        changeType = ScheduleChangeType.DELETED,
+                        summary = "Deleted \"${item.title}\"",
+                        affectedTagId = item.tagId,
+                        beforeSnapshots = listOf(ScheduleSnapshotRecord.fromScheduleItem(item)),
+                        afterSnapshots = emptyList()
+                    )
+                    postNotice("Deleted \"${item.title}\"")
+                }
                 .onFailure { postNotice("Failed to delete item") }
         }
     }
@@ -707,7 +986,16 @@ class ChronoViewModel(
         }
         viewModelScope.launch {
             repository.deleteAllSchedulesInTag(items)
-                .onSuccess { count -> postNotice("Deleted $count selected schedule item(s)") }
+                .onSuccess { count ->
+                    recordScheduleHistory(
+                        changeType = ScheduleChangeType.DELETED,
+                        summary = "Deleted $count selected schedule item(s)",
+                        affectedTagId = items.first().tagId,
+                        beforeSnapshots = items.map(ScheduleSnapshotRecord::fromScheduleItem),
+                        afterSnapshots = emptyList()
+                    )
+                    postNotice("Deleted $count selected schedule item(s)")
+                }
                 .onFailure { postNotice("Failed to delete selected items") }
         }
     }
@@ -726,7 +1014,16 @@ class ChronoViewModel(
         }
         viewModelScope.launch {
             repository.deleteAllSchedulesInTag(items)
-                .onSuccess { count -> postNotice("Deleted all $count items from $tagName") }
+                .onSuccess { count ->
+                    recordScheduleHistory(
+                        changeType = ScheduleChangeType.DELETED,
+                        summary = "Cleared all $count item(s) in $tagName",
+                        affectedTagId = tagId,
+                        beforeSnapshots = items.map(ScheduleSnapshotRecord::fromScheduleItem),
+                        afterSnapshots = emptyList()
+                    )
+                    postNotice("Deleted all $count items from $tagName")
+                }
                 .onFailure { postNotice("Failed to delete all items") }
         }
     }
@@ -744,201 +1041,109 @@ class ChronoViewModel(
         }
         viewModelScope.launch {
             repository.deleteAllSchedulesInTag(items)
-                .onSuccess { count -> postNotice("Deleted all $count schedules across all tags") }
+                .onSuccess { count ->
+                    recordScheduleHistory(
+                        changeType = ScheduleChangeType.DELETED,
+                        summary = "Cleared all $count schedule(s) across all sections",
+                        affectedTagId = items.first().tagId,
+                        beforeSnapshots = items.map(ScheduleSnapshotRecord::fromScheduleItem),
+                        afterSnapshots = emptyList()
+                    )
+                    postNotice("Deleted all $count schedules across all tags")
+                }
                 .onFailure { postNotice("Failed to delete all schedules") }
         }
     }
 
-    fun rescheduleMorningSchedules(
-        slots: List<RescheduledSlotPreview>,
-        syncPhoneAlarmsAndTimers: Boolean = true,
-        resetCompletedToday: Boolean = true
-    ) {
-        if (slots.isEmpty()) return
-        val backup = slots.map { it.item }
-        _lastRescheduleBackup.value = backup
-
-        val today = todayDateKey()
-        val rescheduledIds = slots.map { it.item.id }.toSet()
-
-        // Reset today's auto-skip/auto-completed memory for shifted slots so tonight's phone sync runs fresh
-        slots.forEach { slot ->
-            val oldKey = ScheduledMultiTimerPlanner.slotKey(today, slot.item.id, slot.item.timeMinutes)
-            val newKey = ScheduledMultiTimerPlanner.slotKey(today, slot.item.id, slot.newTimeMinutes)
-            autoCompletedScheduleKeys.remove(oldKey)
-            manuallyUncheckedScheduleKeys.remove(oldKey)
-            autoTriggeredSlotKeys.remove(oldKey)
-            dismissedSlotKeys.remove(oldKey)
-            autoCompletedScheduleKeys.remove(newKey)
-            manuallyUncheckedScheduleKeys.remove(newKey)
-            autoTriggeredSlotKeys.remove(newKey)
-            dismissedSlotKeys.remove(newKey)
-        }
-
-        // Stop any stale running/waiting active timers tied to these schedules
-        val staleActiveRuns = _activeTimers.value.filter { it.scheduleId in rescheduledIds }
-        if (staleActiveRuns.isNotEmpty()) {
-            stopAndCancelTimerRuns(staleActiveRuns)
-            _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId in rescheduledIds }
-        }
-        lastStaleTimerSweepSignature = null
-
-        viewModelScope.launch {
-            val prefs = preferencesState.value
-            val customTags = currentCustomTags()
-            val alarmsBySchedule = currentAlarms().groupBy { it.scheduleId }
-            val timersBySchedule = currentTimers().groupBy { it.scheduleId }
-
-            var updatedCount = 0
-            var syncedAlarmCount = 0
-            var syncedTimerCount = 0
-
-            slots.forEach { slot ->
-                val item = slot.item
-                val sanitizedTitle = MorningReschedulePlanner.sanitizeTitleForShift(item.title, slot.targetSectionLabel)
-                val updateRes = repository.updateScheduleItem(
-                    scheduleId = item.id,
-                    title = sanitizedTitle,
-                    timeMinutes = slot.newTimeMinutes,
-                    durationMinutes = slot.newDurationMinutes,
-                    enabled = true,
-                    completedDate = if (resetCompletedToday) "" else null
-                )
-                if (updateRes.isSuccess) {
-                    updatedCount++
-                    if (syncPhoneAlarmsAndTimers) {
-                        val triggerMin = (slot.newTimeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
-                        val linkedAlarms = alarmsBySchedule[item.id].orEmpty()
-                        if (linkedAlarms.isNotEmpty()) {
-                            linkedAlarms.forEach { alarm ->
-                                repository.updateAlarm(
-                                    alarmId = alarm.id,
-                                    enabled = true,
-                                    timeMinutes = triggerMin,
-                                    label = sanitizedTitle
-                                ).onSuccess {
-                                    scheduleAlarmIfAllowed(
-                                        alarm.copy(
-                                            enabled = true,
-                                            timeMinutes = triggerMin,
-                                            label = sanitizedTitle
-                                        )
-                                    )
-                                    syncedAlarmCount++
-                                }
-                            }
-                        } else if (prefs.autoAlarmEnabled && item.autoAlarm) {
-                            repository.addAlarm(
-                                label = sanitizedTitle,
-                                timeMinutes = triggerMin,
-                                enabled = true,
-                                fromSchedule = true,
-                                scheduleId = item.id,
-                                tagId = item.tagId,
-                                repeatDaily = item.permanent || item.durationHours >= 24L
-                            ).onSuccess { createdAlarm ->
-                                scheduleAlarmIfAllowed(createdAlarm)
-                                syncedAlarmCount++
-                            }
-                        }
-
-                        val newDurSec = (slot.newDurationMinutes * 60L).coerceIn(1L, 86400L)
-                        val linkedTimers = timersBySchedule[item.id].orEmpty()
-                        if (linkedTimers.isNotEmpty()) {
-                            linkedTimers.forEach { timer ->
-                                if (timer.durationSeconds != newDurSec) {
-                                    repository.updateTimerDuration(timer.id, newDurSec)
-                                }
-                                if (!timer.selectedForBatch) {
-                                    repository.updateTimerSelection(timer.id, true)
-                                }
-                                syncedTimerCount++
-                            }
-                        } else if (prefs.autoTimerEnabled && item.autoTimer) {
-                            val canonicalTag = ScheduledMultiTimerPlanner.canonicalTagId(item.tagId, customTags) ?: item.tagId
-                            repository.addTimer(
-                                label = sanitizedTitle,
-                                durationSeconds = newDurSec,
-                                selectedForBatch = true,
-                                fromSchedule = true,
-                                scheduleId = item.id,
-                                groupName = BuiltInTags.displayName(canonicalTag, customTags)
-                            ).onSuccess {
-                                syncedTimerCount++
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (updatedCount > 0) {
-                syncScheduledTimersWithClock()
-                refreshStatusNotifications()
-                val firstTarget = slots.minByOrNull { it.newTimeMinutes }
-                val firstTimeText = firstTarget?.let { formatTime12h(it.newTimeMinutes) }.orEmpty()
-                val syncDetails = buildList {
-                    if (syncedAlarmCount > 0) add("$syncedAlarmCount alarm(s)")
-                    if (syncedTimerCount > 0) add("$syncedTimerCount timer(s)")
-                }
-                val syncSuffix = if (syncDetails.isNotEmpty()) " • synced ${syncDetails.joinToString(" & ")}" else ""
-                postNotice("Shifted $updatedCount schedule(s) starting $firstTimeText$syncSuffix")
-            } else {
-                postNotice("Could not reschedule selected items")
-            }
-        }
-    }
-
-    fun undoLastMorningReschedule() {
-        val backup = _lastRescheduleBackup.value
-        if (backup.isEmpty()) return
-        _lastRescheduleBackup.value = emptyList()
-        val restoreSlots = backup.map { orig ->
-            RescheduledSlotPreview(
-                item = orig,
-                newTimeMinutes = orig.timeMinutes,
-                newDurationMinutes = orig.durationMinutes,
-                durationAdjusted = true,
-                targetSectionLabel = MorningReschedulePlanner.sectionLabelForTime(orig.timeMinutes)
-            )
+    fun restoreScheduleHistoryEntry(entry: ScheduleChangeHistoryEntry) {
+        val current = currentSchedules()
+        val plan = ScheduleChangeHistoryPlanner.buildRestorePlan(entry, current)
+        if (!plan.hasAnyAction) {
+            postNotice("Those schedule items are already in that state")
+            return
         }
         viewModelScope.launch {
             val prefs = preferencesState.value
+            val currentById = current.associateBy { it.id }
             val alarmsBySchedule = currentAlarms().groupBy { it.scheduleId }
             val timersBySchedule = currentTimers().groupBy { it.scheduleId }
-            var restored = 0
-            restoreSlots.forEach { slot ->
-                val orig = slot.item
+            var affectedCount = 0
+            val restoredSnapshots = mutableListOf<ScheduleSnapshotRecord>()
+
+            plan.itemsToUpdate.forEach { snap ->
                 val res = repository.updateScheduleItem(
-                    scheduleId = orig.id,
-                    timeMinutes = orig.timeMinutes,
-                    durationMinutes = orig.durationMinutes,
-                    enabled = orig.enabled,
-                    completedDate = orig.completedDate
+                    scheduleId = snap.id,
+                    title = snap.title,
+                    notes = snap.notes,
+                    tagId = snap.tagId,
+                    timeMinutes = snap.timeMinutes,
+                    durationMinutes = snap.durationMinutes,
+                    enabled = snap.enabled,
+                    autoAlarm = snap.autoAlarm,
+                    autoTimer = snap.autoTimer,
+                    completedDate = snap.completedDate,
+                    permanent = snap.permanent,
+                    tempDurationHours = if (snap.durationHours > 0L) snap.durationHours else 24L
                 )
                 if (res.isSuccess) {
-                    restored++
-                    val triggerMin = (orig.timeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
-                    alarmsBySchedule[orig.id].orEmpty().forEach { alarm ->
-                        repository.updateAlarm(alarm.id, timeMinutes = triggerMin, enabled = orig.enabled)
+                    affectedCount++
+                    restoredSnapshots.add(snap)
+                    val triggerMin = (snap.timeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
+                    alarmsBySchedule[snap.id].orEmpty().forEach { alarm ->
+                        repository.updateAlarm(alarm.id, timeMinutes = triggerMin, enabled = snap.enabled, label = snap.title)
                             .onSuccess {
-                                val updated = alarm.copy(timeMinutes = triggerMin, enabled = orig.enabled)
+                                val updated = alarm.copy(timeMinutes = triggerMin, enabled = snap.enabled, label = snap.title)
                                 if (updated.enabled) scheduleAlarmIfAllowed(updated)
                                 else alarmScheduler.cancelAlarm(updated.id)
                             }
                     }
-                    val origSec = (orig.durationMinutes * 60L).coerceIn(1L, 86400L)
-                    timersBySchedule[orig.id].orEmpty().forEach { timer ->
+                    val origSec = (snap.durationMinutes * 60L).coerceIn(1L, 86400L)
+                    timersBySchedule[snap.id].orEmpty().forEach { timer ->
                         repository.updateTimerDuration(timer.id, origSec)
                     }
                 }
             }
-            if (restored > 0) {
+
+            var nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1L) + 1L
+            plan.itemsToRecreate.forEach { snap ->
+                val res = repository.addScheduleItem(snap.toDraft(), nextOrder++)
+                res.onSuccess { newId ->
+                    affectedCount++
+                    restoredSnapshots.add(snap.copy(id = newId))
+                }
+            }
+
+            plan.addedIdsToDelete.forEach { addedId ->
+                val res = repository.deleteScheduleItem(addedId)
+                if (res.isSuccess) {
+                    affectedCount++
+                }
+            }
+
+            if (affectedCount > 0) {
+                recordScheduleHistory(
+                    changeType = ScheduleChangeType.RESTORED,
+                    summary = "Restored snapshot: ${entry.summary}",
+                    affectedTagId = entry.affectedTagId,
+                    beforeSnapshots = entry.afterSnapshots.ifEmpty {
+                        plan.addedIdsToDelete.mapNotNull { id -> currentById[id]?.let(ScheduleSnapshotRecord::fromScheduleItem) }
+                    },
+                    afterSnapshots = restoredSnapshots
+                )
                 lastStaleTimerSweepSignature = null
                 syncScheduledTimersWithClock()
                 refreshStatusNotifications()
-                postNotice("Restored $restored schedule(s) to original morning times")
+                postNotice("Restored $affectedCount schedule item(s) from Macro History")
+            } else {
+                postNotice("Could not restore selected history entry")
             }
         }
+    }
+
+    fun clearScheduleChangeHistory() {
+        _scheduleChangeHistory.value = emptyList()
+        ScheduleChangeHistoryStore.save(alarmScheduler.appContext, currentUserId, emptyList())
+        postNotice("Cleared Macro Schedule History")
     }
 
     // --- CUSTOM TAG ACTIONS ---
@@ -2016,9 +2221,16 @@ class ChronoViewModel(
             customTags = customTags
         )
         val plannedMap = planned.associateBy { it.alertId }
+        val activePomodoro = _pomodoroState.value
+        val activePomodoroEnd = activePomodoro.targetEndEpochMillis
+        val pomodoroAlertIds = if (activePomodoro.running && activePomodoroEnd != null && activePomodoroEnd > nowEpochMillis) {
+            setOf("pomodoro_active")
+        } else {
+            emptySet()
+        }
 
         // Cancel stale in-memory OS timer triggers that were paused, dismissed, or from other tags
-        val staleIds = scheduledOsTimerEndpoints.keys.filter { it !in plannedMap }
+        val staleIds = scheduledOsTimerEndpoints.keys.filter { it !in plannedMap && it !in pomodoroAlertIds }
         staleIds.forEach { staleId ->
             alarmScheduler.cancelTimerCompletion(staleId)
             scheduledOsTimerEndpoints.remove(staleId)
@@ -2026,10 +2238,10 @@ class ChronoViewModel(
 
         // Sweep persisted & schedule-ID OS timer alarms whenever active set or schedules change
         val knownScheduleIds = schedules.mapNotNull { it.id.takeIf(String::isNotBlank) }
-        val sweepSignature = "${plannedMap.keys.sorted()}|${knownScheduleIds.sorted()}|$isolatedTag"
+        val sweepSignature = "${plannedMap.keys.sorted()}|${pomodoroAlertIds}|${knownScheduleIds.sorted()}|$isolatedTag"
         if (sweepSignature != lastStaleTimerSweepSignature) {
             alarmScheduler.cancelStaleTimerCompletions(
-                activeTimerAlertIds = plannedMap.keys,
+                activeTimerAlertIds = plannedMap.keys + pomodoroAlertIds,
                 allKnownScheduleIds = knownScheduleIds
             )
             lastStaleTimerSweepSignature = sweepSignature
@@ -2085,7 +2297,8 @@ class ChronoViewModel(
             schedules = schedules,
             activeTimers = activeTimersForSummary,
             customTags = customTags,
-            nowEpochMillis = nowEpochMillis
+            nowEpochMillis = nowEpochMillis,
+            pomodoroState = _pomodoroState.value
         )
     }
 
@@ -2107,9 +2320,183 @@ class ChronoViewModel(
             activeTimers = activeTimersForWidget,
             customTags = customTags,
             nowEpochMillis = nowMillis,
-            force = true
+            force = true,
+            pomodoroState = _pomodoroState.value
         )
         postNotice("Home screen widget refreshed")
+    }
+
+    // --- POMODORO STUDY TIMER INTEGRATED WITH CLASSES ---
+
+    private fun autoBindPomodoroIfIdle(schedules: List<ScheduleItem>) {
+        val current = _pomodoroState.value
+        if (current.isActivelyStarted) return
+        val linkedStillExists = current.linkedScheduleId.isNotBlank() &&
+            schedules.any { it.id == current.linkedScheduleId && it.enabled && !it.isExpired() }
+        if (linkedStillExists) return
+
+        val nowMin = ScheduledMultiTimerPlanner.currentSecondsOfDay() / 60L
+        val recommended = PomodoroPlanner.pickRecommendedClass(
+            schedules = schedules,
+            selectedTagId = _selectedTimerTagId.value ?: currentIsolatedTagId(),
+            customTags = currentCustomTags(),
+            nowMinutesOfDay = nowMin,
+            todayKey = todayDateKey()
+        )
+        val maxStudy = HealthLimitPreferences.loadMaxStudyMinutes(alarmScheduler.appContext)
+        val stretchBreak = HealthLimitPreferences.loadStretchBreakMinutes(alarmScheduler.appContext)
+        _pomodoroState.value = PomodoroPlanner.bindToClass(
+            current = current,
+            classItem = recommended,
+            preset = current.preset,
+            maxContinuousStudyMinutes = maxStudy,
+            stretchBreakMinutes = stretchBreak,
+            autoStart = false
+        )
+    }
+
+    fun selectClassForPomodoro(item: ScheduleItem, autoStart: Boolean = false) {
+        val nowMillis = System.currentTimeMillis()
+        val maxStudy = HealthLimitPreferences.loadMaxStudyMinutes(alarmScheduler.appContext)
+        val stretchBreak = HealthLimitPreferences.loadStretchBreakMinutes(alarmScheduler.appContext)
+        alarmScheduler.stopRingingForTimer("pomodoro_active")
+        _pomodoroState.value = PomodoroPlanner.bindToClass(
+            current = _pomodoroState.value,
+            classItem = item,
+            preset = _pomodoroState.value.preset,
+            maxContinuousStudyMinutes = maxStudy,
+            stretchBreakMinutes = stretchBreak,
+            autoStart = autoStart,
+            nowEpochMillis = nowMillis
+        )
+        syncPomodoroOsAlarmAndWidget(nowMillis)
+        ensureTickerRunning()
+        postNotice(
+            if (autoStart) "Started Pomodoro for ${item.title} (${_pomodoroState.value.focusMinutes}m focus)"
+            else "Linked Pomodoro to ${item.title}"
+        )
+    }
+
+    fun selectPomodoroPreset(preset: PomodoroPreset) {
+        val current = _pomodoroState.value
+        val linkedClass = currentSchedules().firstOrNull { it.id == current.linkedScheduleId }
+        val maxStudy = HealthLimitPreferences.loadMaxStudyMinutes(alarmScheduler.appContext)
+        val stretchBreak = HealthLimitPreferences.loadStretchBreakMinutes(alarmScheduler.appContext)
+        alarmScheduler.stopRingingForTimer("pomodoro_active")
+        _pomodoroState.value = PomodoroPlanner.applyPreset(
+            current = current,
+            preset = preset,
+            classItem = linkedClass,
+            maxContinuousStudyMinutes = maxStudy,
+            stretchBreakMinutes = stretchBreak
+        )
+        syncPomodoroOsAlarmAndWidget()
+        postNotice("Pomodoro preset: ${preset.label} (${_pomodoroState.value.focusMinutes}m / ${_pomodoroState.value.shortBreakMinutes}m break)")
+    }
+
+    fun togglePomodoroStartPause() {
+        val nowMillis = System.currentTimeMillis()
+        alarmScheduler.stopRingingForTimer("pomodoro_active")
+        val next = PomodoroPlanner.toggleStartPause(_pomodoroState.value, nowMillis)
+        _pomodoroState.value = next
+        syncPomodoroOsAlarmAndWidget(nowMillis)
+        ensureTickerRunning()
+    }
+
+    fun resetPomodoroPhase() {
+        alarmScheduler.stopRingingForTimer("pomodoro_active")
+        _pomodoroState.value = PomodoroPlanner.resetPhase(_pomodoroState.value)
+        syncPomodoroOsAlarmAndWidget()
+    }
+
+    fun skipPomodoroPhase() {
+        val current = _pomodoroState.value
+        alarmScheduler.stopRingingForTimer("pomodoro_active")
+        val next = PomodoroPlanner.advancePhase(
+            current = current,
+            countFocusCompletion = false,
+            autoStartNext = false
+        )
+        _pomodoroState.value = next
+        syncPomodoroOsAlarmAndWidget()
+        postNotice("Switched Pomodoro to ${next.phase.label}")
+    }
+
+    fun addMinutesToPomodoro(extraMinutes: Int = 5) {
+        val nowMillis = System.currentTimeMillis()
+        _pomodoroState.value = PomodoroPlanner.addMinutes(_pomodoroState.value, extraMinutes, nowMillis)
+        syncPomodoroOsAlarmAndWidget(nowMillis)
+    }
+
+    fun markPomodoroClassDone() {
+        val current = _pomodoroState.value
+        val scheduleId = current.linkedScheduleId
+        if (scheduleId.isBlank()) return
+        val item = currentSchedules().firstOrNull { it.id == scheduleId } ?: return
+        val today = todayDateKey()
+        if (!item.isCompletedToday(today)) {
+            toggleScheduleCompletedToday(item)
+        }
+        val nextRecommended = PomodoroPlanner.pickRecommendedClass(
+            schedules = currentSchedules().filterNot { it.id == scheduleId },
+            selectedTagId = item.tagId,
+            customTags = currentCustomTags(),
+            nowMinutesOfDay = ScheduledMultiTimerPlanner.currentSecondsOfDay() / 60L,
+            todayKey = today
+        )
+        val maxStudy = HealthLimitPreferences.loadMaxStudyMinutes(alarmScheduler.appContext)
+        val stretchBreak = HealthLimitPreferences.loadStretchBreakMinutes(alarmScheduler.appContext)
+        alarmScheduler.stopRingingForTimer("pomodoro_active")
+        _pomodoroState.value = PomodoroPlanner.bindToClass(
+            current = current.copy(running = false, targetEndEpochMillis = null),
+            classItem = nextRecommended,
+            preset = current.preset,
+            maxContinuousStudyMinutes = maxStudy,
+            stretchBreakMinutes = stretchBreak,
+            autoStart = false
+        )
+        syncPomodoroOsAlarmAndWidget()
+        postNotice("Marked \"${item.title}\" done for today!")
+    }
+
+    private fun syncPomodoroOsAlarmAndWidget(nowMillis: Long = System.currentTimeMillis()) {
+        val pom = _pomodoroState.value
+        val targetEnd = pom.targetEndEpochMillis
+        val alertId = if (pom.phase == PomodoroPhase.FOCUS) "pomodoro_active" else "stretch_pomodoro_active"
+        if (pom.running && targetEnd != null && targetEnd > nowMillis) {
+            val label = pom.linkedScheduleTitle.ifBlank { pom.phase.label }
+            alarmScheduler.scheduleTimerCompletion(
+                timerRunId = alertId,
+                label = "Pomodoro: $label (${pom.phase.label})",
+                triggerAtMillis = targetEnd,
+                tagId = pom.linkedTagId
+            )
+            scheduledOsTimerEndpoints[alertId] = targetEnd
+        } else {
+            alarmScheduler.cancelTimerCompletion("pomodoro_active")
+            alarmScheduler.cancelTimerCompletion("stretch_pomodoro_active")
+            scheduledOsTimerEndpoints.remove("pomodoro_active")
+            scheduledOsTimerEndpoints.remove("stretch_pomodoro_active")
+        }
+
+        val schedules = currentSchedules()
+        val customTags = currentCustomTags()
+        val isolatedTag = currentIsolatedTagId()
+        val activeTimersForWidget = if (isolatedTag != null) {
+            _activeTimers.value.filter { run ->
+                !ScheduledMultiTimerPlanner.isScheduledTimerRun(run) ||
+                    (run.tagId.isNotBlank() && ScheduledMultiTimerPlanner.matchesTag(run.tagId, isolatedTag, customTags))
+            }
+        } else {
+            _activeTimers.value
+        }
+        alarmScheduler.updateHomeScreenWidget(
+            schedules = schedules,
+            activeTimers = activeTimersForWidget,
+            customTags = customTags,
+            nowEpochMillis = nowMillis,
+            pomodoroState = pom
+        )
     }
 
     private fun syncScheduledTimersWithClock(
@@ -2268,6 +2655,37 @@ class ChronoViewModel(
                             }
                             postNotice("Timer completed: ${done.label} — ticked off & ringing now!")
                         }
+                    }
+                }
+
+                val pomCurrent = _pomodoroState.value
+                if (pomCurrent.running) {
+                    val (nextPom, finishedPhase) = PomodoroPlanner.tick(pomCurrent, nowMillis)
+                    _pomodoroState.value = nextPom
+                    if (finishedPhase != null) {
+                        val today = todayDateKey(nowMillis)
+                        persistPomodoroStats(nextPom, today)
+                        val title = nextPom.linkedScheduleTitle.ifBlank { "Study Session" }
+                        if (finishedPhase == PomodoroPhase.FOCUS) {
+                            scheduledOsTimerEndpoints.remove("pomodoro_active")
+                            alarmScheduler.notifyTimerCompleted(
+                                timerId = "pomodoro_focus_$nowMillis",
+                                label = "$title • Focus Complete (${nextPom.shortBreakMinutes}m Stretch Break)"
+                            )
+                            _timerCompletionCelebration.value = TimerCompletionCelebration(
+                                id = nowMillis + title.hashCode(),
+                                label = "$title Focus"
+                            )
+                            postNotice("Focus done for $title — take a ${nextPom.shortBreakMinutes}m stretch break!")
+                        } else {
+                            scheduledOsTimerEndpoints.remove("stretch_pomodoro_active")
+                            alarmScheduler.notifyTimerCompleted(
+                                timerId = "stretch_pomodoro_$nowMillis",
+                                label = "$title • Stretch Break Finished"
+                            )
+                            postNotice("Stretch break complete — tap Start when ready for cycle ${nextPom.cycleIndex}!")
+                        }
+                        syncPomodoroOsAlarmAndWidget(nowMillis)
                     }
                 }
 

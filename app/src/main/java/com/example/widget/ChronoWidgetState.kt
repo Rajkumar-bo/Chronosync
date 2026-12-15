@@ -7,6 +7,8 @@ import com.example.data.CustomTag
 import com.example.data.ScheduleItem
 import com.example.data.formatDurationSeconds
 import com.example.data.formatTime12h
+import com.example.viewmodel.PomodoroPhase
+import com.example.viewmodel.PomodoroSessionState
 import com.example.viewmodel.ScheduledMultiTimerPlanner
 import java.util.Locale
 
@@ -59,7 +61,8 @@ object ChronoWidgetSnapshotBuilder {
         customTags: List<CustomTag>,
         nowEpochMillis: Long,
         nowMinutesOfDay: Long,
-        todayKey: String
+        todayKey: String,
+        pomodoroState: PomodoroSessionState? = null
     ): ChronoWidgetSnapshot {
         val safeNowMin = nowMinutesOfDay.coerceIn(0L, 1439L)
         val enabledSchedules = schedules.filter { it.enabled }
@@ -78,6 +81,40 @@ object ChronoWidgetSnapshotBuilder {
             upcomingToday.size == 1 -> upcomingTomorrow.firstOrNull { it.id != upcomingToday[0].id }
             upcomingTomorrow.size > 1 -> upcomingTomorrow[1]
             else -> null
+        }
+
+        // 0. Live running Pomodoro study timer
+        if (pomodoroState != null && pomodoroState.running) {
+            val endMillis = pomodoroState.targetEndEpochMillis
+                ?: (nowEpochMillis + pomodoroState.remainingSeconds.coerceAtLeast(1L) * 1000L)
+            val remainingSec = ((endMillis - nowEpochMillis + 999L) / 1000L).coerceAtLeast(1L)
+            val phaseBadge = when (pomodoroState.phase) {
+                PomodoroPhase.FOCUS -> "POMODORO • FOCUS ${pomodoroState.cycleIndex}/${pomodoroState.totalCyclesInSet}"
+                PomodoroPhase.SHORT_BREAK -> "POMODORO • BREAK"
+                PomodoroPhase.LONG_BREAK -> "POMODORO • LONG BREAK"
+            }
+            val title = pomodoroState.linkedScheduleTitle.ifBlank { pomodoroState.phase.label }
+            val classSlotText = pomodoroState.linkedTimeMinutes?.let { "Class at ${formatTime12h(it)}" }
+            val subtitle = buildString {
+                append(pomodoroState.phase.label)
+                if (classSlotText != null) append(" • $classSlotText")
+            }
+            val footer = nextSchedule?.let { next ->
+                val dayHint = if (nextScheduleIsToday) "" else "Tomorrow "
+                "Next: ${next.title} • $dayHint${formatTime12h(next.timeMinutes)}"
+            } ?: "Tap to control Pomodoro study timer"
+
+            return ChronoWidgetSnapshot(
+                mode = WidgetDisplayMode.LIVE_TIMER,
+                badgeLabel = phaseBadge,
+                primaryTitle = title,
+                secondarySubtitle = subtitle,
+                staticTimeDisplay = formatDurationSeconds(remainingSec),
+                countdownTargetEpochMillis = endMillis,
+                nextUpFooter = footer,
+                openTabKey = ChronoWidgetSnapshot.TAB_CLOCK,
+                updatedAtMillis = nowEpochMillis
+            )
         }
 
         // 1. Live running timer countdown takes top priority
@@ -119,7 +156,29 @@ object ChronoWidgetSnapshotBuilder {
             )
         }
 
-        // 2. Paused timer
+        // 2a. Paused Pomodoro study timer with progress
+        if (pomodoroState != null && pomodoroState.isActivelyStarted) {
+            val rem = pomodoroState.remainingSeconds.coerceAtLeast(1L)
+            val title = pomodoroState.linkedScheduleTitle.ifBlank { pomodoroState.phase.label }
+            val footer = nextSchedule?.let { next ->
+                val dayHint = if (nextScheduleIsToday) "" else "Tomorrow "
+                "Next: ${next.title} • $dayHint${formatTime12h(next.timeMinutes)}"
+            } ?: "Tap to resume Pomodoro"
+
+            return ChronoWidgetSnapshot(
+                mode = WidgetDisplayMode.PAUSED_TIMER,
+                badgeLabel = "POMODORO PAUSED",
+                primaryTitle = title,
+                secondarySubtitle = "${pomodoroState.phase.label} • ${ScheduledMultiTimerPlanner.formatCompactRemainingTitle(rem)} left",
+                staticTimeDisplay = formatDurationSeconds(rem),
+                countdownTargetEpochMillis = null,
+                nextUpFooter = footer,
+                openTabKey = ChronoWidgetSnapshot.TAB_CLOCK,
+                updatedAtMillis = nowEpochMillis
+            )
+        }
+
+        // 2b. Paused timer
         val pausedTimers = activeTimers.filter { !it.running && !it.finished && !it.waitingForSchedule }
         if (pausedTimers.isNotEmpty()) {
             val first = pausedTimers.first()

@@ -28,7 +28,7 @@ private const val KEY_GUEST_MODE = "guest_mode_enabled"
 object GuestModeCache {
     fun isGuestModeEnabled(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(GUEST_PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_GUEST_MODE, false)
+        return prefs.getBoolean(KEY_GUEST_MODE, true)
     }
 
     fun setGuestMode(context: Context, enabled: Boolean) {

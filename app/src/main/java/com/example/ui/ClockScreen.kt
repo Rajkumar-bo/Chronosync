@@ -1,5 +1,17 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -98,6 +110,8 @@ import com.example.data.todayDateKey
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
+import com.example.viewmodel.PomodoroPreset
+import com.example.viewmodel.PomodoroSessionState
 import com.example.viewmodel.ScheduledMultiTimerPlanner
 import androidx.compose.ui.text.style.TextOverflow
 
@@ -161,7 +175,15 @@ fun ClockScreen(
     onTogglePersistentScreenAlert: (Boolean) -> Unit = {},
     onOpenFullScreenIntentSettings: () -> Unit = {},
     darkTheme: Boolean,
-    onToggleTheme: (Boolean) -> Unit
+    onToggleTheme: (Boolean) -> Unit,
+    pomodoroState: PomodoroSessionState = PomodoroSessionState(),
+    onTogglePomodoroStartPause: () -> Unit = {},
+    onResetPomodoroPhase: () -> Unit = {},
+    onSkipPomodoroPhase: () -> Unit = {},
+    onAddMinutesToPomodoro: (Int) -> Unit = {},
+    onSelectPomodoroPreset: (PomodoroPreset) -> Unit = {},
+    onSelectClassForPomodoro: (ScheduleItem, Boolean) -> Unit = { _, _ -> },
+    onMarkPomodoroClassDone: () -> Unit = {}
 ) {
     val sectionColors = LocalSectionColors.current
     val haptics = rememberChronoHaptics()
@@ -175,8 +197,13 @@ fun ClockScreen(
             ?.let { NamedColorPalette.resolve(it.colorName).color }
             ?: sectionColors.timers
     }
-    val activeAccent = if (selectedSubTab == 0) sectionColors.alarms else selectedTimerAccent
-    val onActiveAccent = NamedColorPalette.onColorFor(activeAccent)
+    val targetAccent = if (selectedSubTab == 0) sectionColors.alarms else selectedTimerAccent
+    val activeAccent by animateColorAsState(
+        targetValue = targetAccent,
+        animationSpec = tween(durationMillis = 280),
+        label = "clock_section_accent"
+    )
+    val onActiveAccent = NamedColorPalette.onColorFor(targetAccent)
 
     var showAddAlarmDialog by remember { mutableStateOf(false) }
     var showPickScheduleAlarmDialog by remember { mutableStateOf(false) }
@@ -205,18 +232,28 @@ fun ClockScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (selectedSubTab == 0) "Alarms & Auto-Alarm" else "Timers & Multi-Timer",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = onActiveAccent
-                        )
-                        Text(
-                            text = if (selectedSubTab == 0) "Schedule-linked alarms & exact alerts"
-                            else "Auto-timers & 1-click simultaneous execution",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = onActiveAccent.copy(alpha = 0.85f)
-                        )
+                    AnimatedContent(
+                        targetState = selectedSubTab,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) togetherWith fadeOut(tween(130)))
+                                .using(SizeTransform(clip = false))
+                        },
+                        label = "clock_banner_title",
+                        modifier = Modifier.weight(1f)
+                    ) { subTab ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = if (subTab == 0) "Alarms & Auto-Alarm" else "Timers & Pomodoro",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = onActiveAccent
+                            )
+                            Text(
+                                text = if (subTab == 0) "Schedule-linked alarms & exact alerts"
+                                else "Class Pomodoro, auto-timers & 1-click multi-run",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = onActiveAccent.copy(alpha = 0.85f)
+                            )
+                        }
                     }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -373,79 +410,113 @@ fun ClockScreen(
             }
         }
 
-        if (selectedSubTab == 0) {
-            AlarmsTabContent(
-                alarmsState = alarmsState,
-                schedules = schedules,
-                customTags = customTags,
-                autoStartTagId = autoStartTagId,
-                isolateOtherTags = isolateOtherTags,
-                nowSecondsOfDay = nowSecondsOfDay,
-                preferences = preferences,
-                accentColor = sectionColors.alarms,
-                canScheduleExactAlarms = canScheduleExactAlarms,
-                onSelectExclusiveActiveTag = onSelectExclusiveActiveTag,
-                onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers,
-                onOpenExactAlarmSettings = onOpenExactAlarmSettings,
-                onAutoSetAlarmsFromSchedule = onAutoSetAlarmsFromSchedule,
-                onPickFromSchedule = { showPickScheduleAlarmDialog = true },
-                onToggleAlarmEnabled = onToggleAlarmEnabled,
-                onDeleteAlarm = onDeleteAlarm,
-                onDeleteSelectedAlarms = onDeleteSelectedAlarms,
-                onDeleteAllAlarms = onDeleteAllAlarms,
-                onUpdateAutoAlarmPrefs = onUpdateAutoAlarmPrefs,
-                onToggleEarlyAlert = onToggleEarlyAlert,
-                onTestEarlyAlert = onTestEarlyAlert,
-                hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
-                persistentScreenAlertEnabled = persistentScreenAlertEnabled,
-                canUseFullScreenIntent = canUseFullScreenIntent,
-                onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
-                onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
-                onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings
-            )
-        } else {
-            TimersTabContent(
-                timersState = timersState,
-                schedules = schedules,
-                customTags = customTags,
-                selectedTimerTagId = selectedTimerTagId,
-                onSelectTimerTag = onSelectTimerTag,
-                activeTimers = activeTimers,
-                autoStartTagId = autoStartTagId,
-                isolateOtherTags = isolateOtherTags,
-                autoStartMinStartSeconds = autoStartMinStartSeconds,
-                nowSecondsOfDay = nowSecondsOfDay,
-                ringingAlert = ringingAlert,
-                canScheduleExactAlarms = canScheduleExactAlarms,
-                accentColor = selectedTimerAccent,
-                onOpenExactAlarmSettings = onOpenExactAlarmSettings,
-                onAutoSetTimersFromSchedule = onAutoSetTimersFromSchedule,
-                onToggleTimerBatchSelection = onToggleTimerBatchSelection,
-                onSetTimersBatchSelection = onSetTimersBatchSelection,
-                onStartSingleTimer = onStartSingleTimer,
-                onLaunchSelectedTimersOneClick = onLaunchSelectedTimersOneClick,
-                onLaunchAllTimersOneClick = onLaunchAllTimersOneClick,
-                onDeleteTimer = onDeleteTimer,
-                onDeleteSelectedTimers = onDeleteSelectedTimers,
-                onDeleteAllTimers = onDeleteAllTimers,
-                onToggleActiveTimerPause = onToggleActiveTimerPause,
-                onAddMinuteToActiveTimer = onAddMinuteToActiveTimer,
-                onResetActiveTimer = onResetActiveTimer,
-                onDismissActiveTimer = onDismissActiveTimer,
-                onDismissAllActiveTimers = onDismissAllActiveTimers,
-                onStopRinging = onStopRinging,
-                onTestTimerRing = onTestTimerRing,
-                onSetAutoStartForTag = onSetAutoStartForTag,
-                onSelectExclusiveActiveTag = onSelectExclusiveActiveTag,
-                onToggleIsolateOtherTags = onToggleIsolateOtherTags,
-                onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers,
-                hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
-                persistentScreenAlertEnabled = persistentScreenAlertEnabled,
-                canUseFullScreenIntent = canUseFullScreenIntent,
-                onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
-                onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
-                onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings
-            )
+        AnimatedContent(
+            targetState = selectedSubTab,
+            transitionSpec = {
+                val forward = targetState >= initialState
+                val slideIn = if (forward) { w: Int -> w / 9 } else { w: Int -> -w / 9 }
+                val slideOut = if (forward) { w: Int -> -w / 11 } else { w: Int -> w / 11 }
+                (fadeIn(tween(220)) +
+                    scaleIn(initialScale = 0.985f, animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f)) +
+                    slideInHorizontally(
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f),
+                        initialOffsetX = slideIn
+                    ))
+                    .togetherWith(
+                        fadeOut(tween(160)) +
+                            scaleOut(targetScale = 0.985f, animationSpec = tween(160)) +
+                            slideOutHorizontally(
+                                animationSpec = tween(170),
+                                targetOffsetX = slideOut
+                            )
+                    )
+                    .using(SizeTransform(clip = false))
+            },
+            label = "clock_subtab_transition",
+            modifier = Modifier.fillMaxSize()
+        ) { subTab ->
+            if (subTab == 0) {
+                AlarmsTabContent(
+                    alarmsState = alarmsState,
+                    schedules = schedules,
+                    customTags = customTags,
+                    autoStartTagId = autoStartTagId,
+                    isolateOtherTags = isolateOtherTags,
+                    nowSecondsOfDay = nowSecondsOfDay,
+                    preferences = preferences,
+                    accentColor = sectionColors.alarms,
+                    canScheduleExactAlarms = canScheduleExactAlarms,
+                    onSelectExclusiveActiveTag = onSelectExclusiveActiveTag,
+                    onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers,
+                    onOpenExactAlarmSettings = onOpenExactAlarmSettings,
+                    onAutoSetAlarmsFromSchedule = onAutoSetAlarmsFromSchedule,
+                    onPickFromSchedule = { showPickScheduleAlarmDialog = true },
+                    onToggleAlarmEnabled = onToggleAlarmEnabled,
+                    onDeleteAlarm = onDeleteAlarm,
+                    onDeleteSelectedAlarms = onDeleteSelectedAlarms,
+                    onDeleteAllAlarms = onDeleteAllAlarms,
+                    onUpdateAutoAlarmPrefs = onUpdateAutoAlarmPrefs,
+                    onToggleEarlyAlert = onToggleEarlyAlert,
+                    onTestEarlyAlert = onTestEarlyAlert,
+                    hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
+                    persistentScreenAlertEnabled = persistentScreenAlertEnabled,
+                    canUseFullScreenIntent = canUseFullScreenIntent,
+                    onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
+                    onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
+                    onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings
+                )
+            } else {
+                TimersTabContent(
+                    timersState = timersState,
+                    schedules = schedules,
+                    customTags = customTags,
+                    selectedTimerTagId = selectedTimerTagId,
+                    onSelectTimerTag = onSelectTimerTag,
+                    activeTimers = activeTimers,
+                    autoStartTagId = autoStartTagId,
+                    isolateOtherTags = isolateOtherTags,
+                    autoStartMinStartSeconds = autoStartMinStartSeconds,
+                    nowSecondsOfDay = nowSecondsOfDay,
+                    ringingAlert = ringingAlert,
+                    canScheduleExactAlarms = canScheduleExactAlarms,
+                    accentColor = activeAccent,
+                    onOpenExactAlarmSettings = onOpenExactAlarmSettings,
+                    onAutoSetTimersFromSchedule = onAutoSetTimersFromSchedule,
+                    onToggleTimerBatchSelection = onToggleTimerBatchSelection,
+                    onSetTimersBatchSelection = onSetTimersBatchSelection,
+                    onStartSingleTimer = onStartSingleTimer,
+                    onLaunchSelectedTimersOneClick = onLaunchSelectedTimersOneClick,
+                    onLaunchAllTimersOneClick = onLaunchAllTimersOneClick,
+                    onDeleteTimer = onDeleteTimer,
+                    onDeleteSelectedTimers = onDeleteSelectedTimers,
+                    onDeleteAllTimers = onDeleteAllTimers,
+                    onToggleActiveTimerPause = onToggleActiveTimerPause,
+                    onAddMinuteToActiveTimer = onAddMinuteToActiveTimer,
+                    onResetActiveTimer = onResetActiveTimer,
+                    onDismissActiveTimer = onDismissActiveTimer,
+                    onDismissAllActiveTimers = onDismissAllActiveTimers,
+                    onStopRinging = onStopRinging,
+                    onTestTimerRing = onTestTimerRing,
+                    onSetAutoStartForTag = onSetAutoStartForTag,
+                    onSelectExclusiveActiveTag = onSelectExclusiveActiveTag,
+                    onToggleIsolateOtherTags = onToggleIsolateOtherTags,
+                    onTurnOffOtherTagsScheduledTimers = onTurnOffOtherTagsScheduledTimers,
+                    hardwareButtonDismissEnabled = hardwareButtonDismissEnabled,
+                    persistentScreenAlertEnabled = persistentScreenAlertEnabled,
+                    canUseFullScreenIntent = canUseFullScreenIntent,
+                    onToggleHardwareButtonDismiss = onToggleHardwareButtonDismiss,
+                    onTogglePersistentScreenAlert = onTogglePersistentScreenAlert,
+                    onOpenFullScreenIntentSettings = onOpenFullScreenIntentSettings,
+                    pomodoroState = pomodoroState,
+                    onTogglePomodoroStartPause = onTogglePomodoroStartPause,
+                    onResetPomodoroPhase = onResetPomodoroPhase,
+                    onSkipPomodoroPhase = onSkipPomodoroPhase,
+                    onAddMinutesToPomodoro = onAddMinutesToPomodoro,
+                    onSelectPomodoroPreset = onSelectPomodoroPreset,
+                    onSelectClassForPomodoro = onSelectClassForPomodoro,
+                    onMarkPomodoroClassDone = onMarkPomodoroClassDone
+                )
+            }
         }
     }
 
@@ -1023,6 +1094,7 @@ private fun AlarmsTabContent(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItem()
                                 .threeDDepthCard(
                                     accentColor = if (isSelected) MaterialTheme.colorScheme.error else accentColor,
                                     cornerRadius = 18.dp,
@@ -1260,7 +1332,15 @@ private fun TimersTabContent(
     canUseFullScreenIntent: Boolean,
     onToggleHardwareButtonDismiss: (Boolean) -> Unit,
     onTogglePersistentScreenAlert: (Boolean) -> Unit,
-    onOpenFullScreenIntentSettings: () -> Unit
+    onOpenFullScreenIntentSettings: () -> Unit,
+    pomodoroState: PomodoroSessionState,
+    onTogglePomodoroStartPause: () -> Unit,
+    onResetPomodoroPhase: () -> Unit,
+    onSkipPomodoroPhase: () -> Unit,
+    onAddMinutesToPomodoro: (Int) -> Unit,
+    onSelectPomodoroPreset: (PomodoroPreset) -> Unit,
+    onSelectClassForPomodoro: (ScheduleItem, Boolean) -> Unit,
+    onMarkPomodoroClassDone: () -> Unit
 ) {
     val sectionColors = LocalSectionColors.current
     var showDeleteSelectedTimersConfirm by remember { mutableStateOf(false) }
@@ -1344,6 +1424,25 @@ private fun TimersTabContent(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Dedicated Pomodoro Study Timer Widget integrated with scheduled classes
+        item(key = "clock_pomodoro_study_widget") {
+            PomodoroStudyWidgetCard(
+                pomodoroState = pomodoroState,
+                schedules = schedules,
+                customTags = customTags,
+                accentColor = accentColor,
+                onToggleStartPause = onTogglePomodoroStartPause,
+                onResetPhase = onResetPomodoroPhase,
+                onSkipPhase = onSkipPomodoroPhase,
+                onAddMinutes = onAddMinutesToPomodoro,
+                onSelectPreset = onSelectPomodoroPreset,
+                onSelectClass = onSelectClassForPomodoro,
+                onMarkClassDone = onMarkPomodoroClassDone,
+                collapsible = true,
+                initiallyExpanded = true
+            )
+        }
+
         // Master Single-Tag Focus Picker: choose which ONE tag runs (every other tag stays completely Stopped)
         item {
             SingleActiveTagFocusCard(
@@ -1584,6 +1683,7 @@ private fun TimersTabContent(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateItem()
                         .threeDDepthCard(
                             accentColor = borderColor,
                             cornerRadius = 20.dp,
@@ -2413,6 +2513,7 @@ private fun TimersTabContent(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItem()
                                 .alpha(if (isTimerDimmedInactive) 0.46f else 1f)
                                 .threeDDepthCard(
                                     accentColor = if (isRunningNow) Color(0xFF10B981) else cardAccent,
