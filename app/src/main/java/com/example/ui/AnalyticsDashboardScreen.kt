@@ -76,6 +76,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.analytics.AnalyticsDashboardSnapshot
 import com.example.analytics.AnalyticsEngine
 import com.example.analytics.AttendanceHealthBand
@@ -317,24 +319,21 @@ private fun AnalyticsHeroHeader(
         AttendanceHealthBand.NO_DATA -> "Ready to Track"
     }
 
-    Box(
+    ThreeDAnimatedMediaStage(
+        drawableRes = R.drawable.img_3d_analytics_trophy,
+        contentDescription = "3D analytics pillars and trophy ring",
+        accentColor = accentColor,
+        cornerRadius = 24.dp,
+        scrimColor = Color(0xD8070B18),
+        tintOverlayAlpha = 0.56f,
         modifier = Modifier
             .fillMaxWidth()
-            .threeDHeroSlab(accentColor = accentColor, cornerRadius = 24.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        accentColor,
-                        accentColor.copy(alpha = 0.78f),
-                        Color(0xFF0F172A).copy(alpha = if (darkTheme) 0.92f else 0.72f)
-                    )
-                )
-            )
-            .padding(20.dp)
             .testTag("analytics_hero_card")
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -345,19 +344,22 @@ private fun AnalyticsHeroHeader(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    ThreeDOrbIconBadge(
-                        icon = Icons.Filled.BarChart,
-                        tint = accentColor,
+                    ThreeDAnimatedEmoji(
+                        emoji = "📊",
+                        accentColor = accentColor,
                         contentDescription = "Analytics",
-                        size = 46.dp,
-                        iconSize = 24.dp
+                        size = 48.dp,
+                        emojiFontSize = 24.sp,
+                        enableOrbitRing = true
                     )
                     Column {
-                        Text(
+                        ThreeDAnimatedText(
                             text = "Study & Attendance",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = onAccent,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            depthColor = accentColor.copy(alpha = 0.58f),
+                            extrusionDepthDp = 1.6f,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -368,7 +370,7 @@ private fun AnalyticsHeroHeader(
                                 "Live study distribution & attendance"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = onAccent.copy(alpha = 0.85f)
+                            color = Color.White.copy(alpha = 0.86f)
                         )
                     }
                 }
@@ -379,10 +381,11 @@ private fun AnalyticsHeroHeader(
                         .size(48.dp)
                         .testTag("analytics_theme_toggle")
                 ) {
-                    Icon(
+                    ThreeDAnimatedIcon(
                         imageVector = if (darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
                         contentDescription = "Toggle Theme",
-                        tint = onAccent
+                        tint = Color.White,
+                        size = 22.dp
                     )
                 }
             }
@@ -394,7 +397,7 @@ private fun AnalyticsHeroHeader(
             ) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Color.Black.copy(alpha = 0.28f)
+                    color = Color.Black.copy(alpha = 0.36f)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -416,13 +419,14 @@ private fun AnalyticsHeroHeader(
                     }
                 }
 
-                Text(
+                ThreeDAnimatedText(
                     text = "${snapshot.overallAttendancePercent.roundToInt()}% Attendance",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = onAccent
+                    fontFamily = JetBrainsMonoFontFamily,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    depthColor = statusColor.copy(alpha = 0.65f),
+                    extrusionDepthDp = 1.2f
                 )
             }
         }
@@ -1666,12 +1670,14 @@ private fun AnalyticsEmptyCard(
     accentColor: Color,
     onGoToSchedules: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+    ThreeDAnimatedMediaStage(
+        drawableRes = R.drawable.img_3d_analytics_trophy,
+        contentDescription = "Analytics empty state",
+        accentColor = accentColor,
+        cornerRadius = 24.dp,
+        scrimColor = Color(0xDA060B18),
         modifier = Modifier
             .fillMaxWidth()
-            .threeDDepthCard(accentColor = accentColor, cornerRadius = 24.dp)
             .testTag("analytics_empty_card")
     ) {
         Column(
@@ -1681,23 +1687,26 @@ private fun AnalyticsEmptyCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            ThreeDOrbIconBadge(
-                icon = Icons.Filled.BarChart,
-                tint = accentColor,
+            ThreeDAnimatedEmoji(
+                emoji = "🏆",
+                accentColor = accentColor,
                 contentDescription = "Analytics empty state",
-                size = 56.dp,
-                iconSize = 28.dp
+                size = 62.dp,
+                emojiFontSize = 28.sp,
+                enableOrbitRing = true
             )
-            Text(
+            ThreeDAnimatedText(
                 text = "No Study Schedules Yet",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                depthColor = accentColor.copy(alpha = 0.55f),
                 textAlign = TextAlign.Center
             )
             Text(
                 text = "Add your classes or study blocks in Schedules to automatically track study time distribution, attendance percentages, and 7-day trends.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = Color.White.copy(alpha = 0.85f),
                 textAlign = TextAlign.Center
             )
             Button(
@@ -1707,7 +1716,7 @@ private fun AnalyticsEmptyCard(
                     .heightIn(min = 48.dp)
                     .testTag("analytics_go_to_schedules_button")
             ) {
-                Text("Add Study Schedules")
+                Text("Add Study Schedules", color = NamedColorPalette.onColorFor(accentColor))
             }
         }
     }

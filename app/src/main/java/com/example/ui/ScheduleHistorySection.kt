@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.BuiltInTags
 import com.example.data.CustomTag
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -120,18 +121,22 @@ fun MacroScheduleHistorySection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    ThreeDOrbIconBadge(
-                        icon = Icons.Filled.History,
-                        tint = accentColor,
+                    ThreeDAnimatedEmoji(
+                        emoji = "📜",
+                        accentColor = accentColor,
                         contentDescription = "Macro Schedule History",
-                        size = 44.dp,
-                        iconSize = 22.dp
+                        size = 46.dp,
+                        emojiFontSize = 22.sp,
+                        enableOrbitRing = true
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
+                        ThreeDAnimatedText(
                             text = "Macro Schedule History (${entries.size})",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            depthColor = accentColor.copy(alpha = 0.40f),
+                            extrusionDepthDp = 1.3f
                         )
                         Text(
                             text = "Every add, edit, AI conflict fix, toggle, or deletion is saved here automatically for 1-tap restore.",

@@ -75,6 +75,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AiChatMessage
 import com.example.data.AiChatSession
@@ -123,59 +124,61 @@ fun AiCustomizerScreen(
     val sessions = (sessionsState as? UiState.Success)?.data.orEmpty()
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // AI Studio 3D Hero Banner with generated artwork + History & New Chat controls
-        Box(
+        // AI Studio Living 3D Media Hero Banner with animated artwork + History & New Chat controls
+        ThreeDAnimatedMediaStage(
+            drawableRes = R.drawable.img_ai_customizer_art,
+            contentDescription = "AI customizer banner",
+            accentColor = aiAccent,
+            cornerRadius = 24.dp,
+            scrimColor = Color(0xD6080D1C),
+            tintOverlayAlpha = 0.64f,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
-                .height(118.dp)
-                .threeDHeroSlab(accentColor = aiAccent, cornerRadius = 24.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .border(1.dp, aiAccent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                .height(122.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_ai_customizer_art),
-                contentDescription = "AI customizer banner",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                aiAccent.copy(alpha = 0.88f),
-                                Color(0xCC0B1120)
-                            )
-                        )
-                    )
-            )
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp),
+                    .padding(14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = onAiAccent, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ThreeDAnimatedEmoji(
+                        emoji = "🤖",
+                        accentColor = aiAccent,
+                        size = 46.dp,
+                        emojiFontSize = 23.sp,
+                        enableOrbitRing = true
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        ThreeDAnimatedText(
                             text = "AI App Customizer",
                             style = MaterialTheme.typography.titleLarge,
-                            color = onAiAccent
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            depthColor = aiAccent.copy(alpha = 0.58f),
+                            extrusionDepthDp = 1.6f,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "Edit schedules, colors, tags & timers by chat. Everything saves & supports Undo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.88f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Edit schedule times, colors, tags & timers by chat. Everything saves to your app & history.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = onAiAccent.copy(alpha = 0.9f),
-                        maxLines = 2
-                    )
                 }
+
+                Spacer(Modifier.width(8.dp))
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Surface(
@@ -188,7 +191,12 @@ fun AiCustomizerScreen(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.History, contentDescription = "Chat history", tint = Color.White, modifier = Modifier.size(16.dp))
+                            ThreeDAnimatedIcon(
+                                imageVector = Icons.Filled.History,
+                                contentDescription = "Chat history",
+                                tint = Color.White,
+                                size = 16.dp
+                            )
                             Spacer(Modifier.width(4.dp))
                             Text("History (${sessions.size})", style = MaterialTheme.typography.labelSmall, color = Color.White)
                         }
@@ -207,7 +215,13 @@ fun AiCustomizerScreen(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.AddComment, contentDescription = "New chat", tint = Color(0xFF0F172A), modifier = Modifier.size(16.dp))
+                            ThreeDAnimatedIcon(
+                                imageVector = Icons.Filled.AddComment,
+                                contentDescription = "New chat",
+                                tint = Color(0xFF0F172A),
+                                size = 16.dp,
+                                depthColor = aiAccent.copy(alpha = 0.3f)
+                            )
                             Spacer(Modifier.width(4.dp))
                             Text("New Chat", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0F172A), fontWeight = FontWeight.Bold)
                         }

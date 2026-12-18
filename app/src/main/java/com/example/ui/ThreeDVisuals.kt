@@ -1221,27 +1221,42 @@ fun ThreeDAutoHideBottomDock(
                                             if (threeDEnabled && isSelected) activeFloatPx * 0.65f else 0f
                                     }
                                 ) {
-                                    Icon(
+                                    ThreeDAnimatedIcon(
                                         imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
                                         contentDescription = item.label,
                                         tint = contentTint,
-                                        modifier = Modifier
-                                            .size(21.dp)
-                                            .graphicsLayer {
-                                                scaleX = iconScale
-                                                scaleY = iconScale
-                                            }
+                                        size = 22.dp,
+                                        phaseOffset = items.indexOf(item) * 0.9f,
+                                        spinGentle = isSelected,
+                                        modifier = Modifier.graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = item.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) onSurface else onSurfaceMuted,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    if (isSelected) {
+                                        ThreeDAnimatedText(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = onSurface,
+                                            depthColor = smoothAccent.copy(alpha = 0.42f),
+                                            extrusionDepthDp = 1.0f,
+                                            enableShimmer = true,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    } else {
+                                        Text(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = onSurfaceMuted,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }

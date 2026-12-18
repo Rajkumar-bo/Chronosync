@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.ScheduleItem
 import com.example.data.ScheduleWeekday
 import com.example.data.todayDateKey
@@ -243,12 +244,19 @@ fun DailyProgressSummaryCard(
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
+                    ThreeDInlineEmoji(
+                        emoji = if (totalTasks > 0 && completedTasks == totalTasks) "🏆" else if (percentInt >= 50) "🔥" else "⚡",
+                        fontSize = 15.sp
+                    )
+                    ThreeDAnimatedText(
                         text = "$percentInt%",
                         fontFamily = JetBrainsMonoFontFamily,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = completeColor,
+                        depthColor = completeColor.copy(alpha = 0.42f),
+                        extrusionDepthDp = 1.4f,
+                        enableShimmer = true,
                         modifier = Modifier.testTag("daily_progress_percentage")
                     )
                     Text(
@@ -312,12 +320,14 @@ fun DailyProgressSummaryCard(
                 }
 
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
+                    ThreeDAnimatedText(
                         text = "$completedTasks",
                         fontFamily = JetBrainsMonoFontFamily,
                         style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = completeColor
+                        fontWeight = FontWeight.ExtraBold,
+                        color = completeColor,
+                        depthColor = completeColor.copy(alpha = 0.38f),
+                        extrusionDepthDp = 1.6f
                     )
                     Text(
                         text = " / $totalTasks completed",

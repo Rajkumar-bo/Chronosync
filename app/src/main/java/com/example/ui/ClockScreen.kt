@@ -94,6 +94,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.alarm.RingingAlertState
 import com.example.data.ActiveTimerRun
 import com.example.data.AlarmItem
@@ -212,21 +214,22 @@ fun ClockScreen(
     val schedules = (schedulesState as? UiState.Success)?.data.orEmpty()
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Segmented 3D Hero Header Banner
-        Box(
+        // Segmented 3D Living Media Hero Header Banner
+        ThreeDAnimatedMediaStage(
+            drawableRes = R.drawable.img_3d_clock_portal,
+            contentDescription = "3D hourglass and timer rings",
+            accentColor = activeAccent,
+            cornerRadius = 24.dp,
+            scrimColor = Color(0xD6050A18),
+            tintOverlayAlpha = 0.62f,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
-                .threeDHeroSlab(accentColor = activeAccent, cornerRadius = 24.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(activeAccent, activeAccent.copy(alpha = 0.72f))
-                    )
-                )
-                .padding(16.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -241,18 +244,38 @@ fun ClockScreen(
                         label = "clock_banner_title",
                         modifier = Modifier.weight(1f)
                     ) { subTab ->
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = if (subTab == 0) "Alarms & Auto-Alarm" else "Timers & Pomodoro",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = onActiveAccent
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ThreeDAnimatedEmoji(
+                                emoji = if (subTab == 0) "⏰" else "⏱️",
+                                accentColor = activeAccent,
+                                size = 44.dp,
+                                emojiFontSize = 22.sp,
+                                enableOrbitRing = true
                             )
-                            Text(
-                                text = if (subTab == 0) "Schedule-linked alarms & exact alerts"
-                                else "Class Pomodoro, auto-timers & 1-click multi-run",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = onActiveAccent.copy(alpha = 0.85f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                ThreeDAnimatedText(
+                                    text = if (subTab == 0) "Alarms & Auto-Alarm" else "Timers & Pomodoro",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    depthColor = activeAccent.copy(alpha = 0.58f),
+                                    extrusionDepthDp = 1.6f,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (subTab == 0) "Schedule-linked alarms & exact alerts"
+                                    else "Class Pomodoro, auto-timers & 1-click multi-run",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                     Row(
@@ -265,18 +288,18 @@ fun ClockScreen(
                                 onToggleTheme(!darkTheme)
                             },
                             shape = RoundedCornerShape(14.dp),
-                            color = onActiveAccent.copy(alpha = 0.2f),
+                            color = Color.White.copy(alpha = 0.20f),
                             modifier = Modifier.testTag("clock_theme_toggle_button")
                         ) {
                             Box(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
+                                ThreeDAnimatedIcon(
                                     imageVector = if (darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
                                     contentDescription = if (darkTheme) "Switch to light theme" else "Switch to dark theme",
-                                    tint = onActiveAccent,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = Color.White,
+                                    size = 18.dp
                                 )
                             }
                         }
@@ -286,18 +309,24 @@ fun ClockScreen(
                                 else showAddTimerDialog = true
                             },
                             shape = RoundedCornerShape(14.dp),
-                            color = onActiveAccent.copy(alpha = 0.2f),
+                            color = activeAccent,
                             modifier = Modifier.testTag(if (selectedSubTab == 0) "add_alarm_button" else "add_timer_button")
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.Add, contentDescription = "Add", tint = onActiveAccent, modifier = Modifier.size(18.dp))
+                                ThreeDAnimatedIcon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Add",
+                                    tint = onActiveAccent,
+                                    size = 18.dp
+                                )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = if (selectedSubTab == 0) "Alarm" else "Timer",
                                     style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
                                     color = onActiveAccent
                                 )
                             }

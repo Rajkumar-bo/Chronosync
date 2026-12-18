@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.ActiveTimerRun
 import com.example.data.formatDurationSeconds
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -350,11 +351,21 @@ fun ActiveTimerCircularDisplay(
         }
 
         Column(
-            modifier = Modifier.padding(horizontal = 20.dp),
+            modifier = Modifier.padding(horizontal = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Text(
+            ThreeDInlineEmoji(
+                emoji = when {
+                    isRinging -> "🔔"
+                    run.finished -> "🎉"
+                    run.waitingForSchedule -> "⏳"
+                    !run.running -> "⏸️"
+                    else -> "⏱️"
+                },
+                fontSize = 16.sp
+            )
+            ThreeDAnimatedText(
                 text = formattedTime,
                 fontFamily = JetBrainsMonoFontFamily,
                 style = if (formattedTime.length > 5) {
@@ -362,10 +373,12 @@ fun ActiveTimerCircularDisplay(
                 } else {
                     MaterialTheme.typography.headlineMedium
                 },
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.ExtraBold,
                 color = ringColor,
+                depthColor = ringColor.copy(alpha = 0.42f),
+                extrusionDepthDp = 1.6f,
+                enableShimmer = isLive,
                 maxLines = 1,
-                softWrap = false,
                 textAlign = TextAlign.Center
             )
             Text(

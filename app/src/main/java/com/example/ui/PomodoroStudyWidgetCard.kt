@@ -91,6 +91,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.BuiltInTags
 import com.example.data.CustomTag
 import com.example.data.ScheduleItem
@@ -192,16 +193,17 @@ fun PomodoroStudyWidgetCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ThreeDOrbIconBadge(
-                    icon = if (pomodoroState.phase == PomodoroPhase.FOCUS) {
-                        Icons.Filled.Timer
-                    } else {
-                        Icons.Filled.SelfImprovement
+                ThreeDAnimatedEmoji(
+                    emoji = when (pomodoroState.phase) {
+                        PomodoroPhase.FOCUS -> "🍅"
+                        PomodoroPhase.SHORT_BREAK -> "🌿"
+                        PomodoroPhase.LONG_BREAK -> "🧘"
                     },
-                    tint = phaseColor,
+                    accentColor = phaseColor,
                     contentDescription = "Pomodoro study timer",
-                    size = 42.dp,
-                    iconSize = 20.dp
+                    size = 44.dp,
+                    emojiFontSize = 21.sp,
+                    enableOrbitRing = pomodoroState.running
                 )
 
                 Column(modifier = Modifier.weight(1f)) {
@@ -234,14 +236,16 @@ fun PomodoroStudyWidgetCard(
                                 testTagName = "pomodoro_running_badge"
                             )
                         }
-                        Text(
+                        ThreeDAnimatedText(
                             text = formattedRemaining,
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             color = phaseColor,
-                            maxLines = 1,
-                            softWrap = false
+                            depthColor = phaseColor.copy(alpha = 0.40f),
+                            extrusionDepthDp = 1.2f,
+                            enableShimmer = pomodoroState.running,
+                            maxLines = 1
                         )
                     }
                     Spacer(Modifier.height(2.dp))

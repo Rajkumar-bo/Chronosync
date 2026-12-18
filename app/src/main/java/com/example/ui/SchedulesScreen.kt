@@ -124,6 +124,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.BuiltInTags
 import com.example.data.CustomTag
 import com.example.data.ScheduleDraft
@@ -694,95 +696,111 @@ fun SchedulesScreen(
                             } else if (dayFilteredItems.isEmpty() && currentDayIso != null) {
                                 item(key = "empty_weekday_state") {
                                     val dayFullName = ScheduleWeekday.fromIso(currentDayIso)?.fullName ?: "this day"
-                                    Column(
+                                    ThreeDAnimatedMediaStage(
+                                        drawableRes = R.drawable.img_3d_schedules_orb,
+                                        contentDescription = "Empty day schedule illustration",
+                                        accentColor = activeSectionColor,
+                                        cornerRadius = 24.dp,
+                                        scrimColor = Color(0xD8060B18),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 28.dp, horizontal = 16.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
+                                            .padding(vertical = 8.dp)
                                     ) {
-                                        Box(
+                                        Column(
                                             modifier = Modifier
-                                                .size(60.dp)
-                                                .clip(CircleShape)
-                                                .background(activeSectionColor.copy(alpha = 0.16f)),
-                                            contentAlignment = Alignment.Center
+                                                .fillMaxWidth()
+                                                .padding(vertical = 24.dp, horizontal = 20.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.PlaylistAdd,
-                                                contentDescription = null,
-                                                tint = activeSectionColor,
-                                                modifier = Modifier.size(30.dp)
+                                            ThreeDAnimatedEmoji(
+                                                emoji = weekdayEmojiForIso(currentDayIso),
+                                                accentColor = activeSectionColor,
+                                                size = 54.dp,
+                                                emojiFontSize = 26.sp,
+                                                enableOrbitRing = true
                                             )
-                                        }
-                                        Spacer(modifier = Modifier.height(14.dp))
-                                        Text(
-                                            text = "No $activeTagName classes on $dayFullName",
-                                            style = MaterialTheme.typography.titleLarge
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "You have ${filteredItems.size} item(s) on other days of the week.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(modifier = Modifier.height(16.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Button(
-                                                onClick = { showAddSheet = true },
-                                                colors = ButtonDefaults.buttonColors(containerColor = activeSectionColor)
-                                            ) {
-                                                Text("Add Class", color = NamedColorPalette.onColorFor(activeSectionColor))
-                                            }
-                                            OutlinedButton(
-                                                onClick = { selectedDayIso = null },
-                                                modifier = Modifier.testTag("empty_day_show_all_button")
-                                            ) {
-                                                Text("Show All Days")
+                                            Spacer(modifier = Modifier.height(14.dp))
+                                            ThreeDAnimatedText(
+                                                text = "No $activeTagName classes on $dayFullName",
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White,
+                                                depthColor = activeSectionColor.copy(alpha = 0.55f),
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = "You have ${filteredItems.size} item(s) on other days of the week.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = Color.White.copy(alpha = 0.85f)
+                                            )
+                                            Spacer(modifier = Modifier.height(16.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                Button(
+                                                    onClick = { showAddSheet = true },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = activeSectionColor)
+                                                ) {
+                                                    Text("Add Class", color = NamedColorPalette.onColorFor(activeSectionColor))
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { selectedDayIso = null },
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                                    modifier = Modifier.testTag("empty_day_show_all_button")
+                                                ) {
+                                                    Text("Show All Days")
+                                                }
                                             }
                                         }
                                     }
                                 }
                             } else if (displayedItems.isEmpty()) {
                                 item(key = "empty_search_state") {
-                                    Column(
+                                    ThreeDAnimatedMediaStage(
+                                        drawableRes = R.drawable.img_3d_schedules_orb,
+                                        contentDescription = "Empty search results illustration",
+                                        accentColor = activeSectionColor,
+                                        cornerRadius = 24.dp,
+                                        scrimColor = Color(0xD8060B18),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 28.dp, horizontal = 16.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
+                                            .padding(vertical = 8.dp)
                                     ) {
-                                        Box(
+                                        Column(
                                             modifier = Modifier
-                                                .size(60.dp)
-                                                .clip(CircleShape)
-                                                .background(activeSectionColor.copy(alpha = 0.16f)),
-                                            contentAlignment = Alignment.Center
+                                                .fillMaxWidth()
+                                                .padding(vertical = 24.dp, horizontal = 20.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Search,
-                                                contentDescription = null,
-                                                tint = activeSectionColor,
-                                                modifier = Modifier.size(30.dp)
+                                            ThreeDAnimatedEmoji(
+                                                emoji = "🔍",
+                                                accentColor = activeSectionColor,
+                                                size = 54.dp,
+                                                emojiFontSize = 26.sp
                                             )
-                                        }
-                                        Spacer(modifier = Modifier.height(14.dp))
-                                        Text(
-                                            text = "No matching items",
-                                            style = MaterialTheme.typography.titleLarge
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "No $activeTagName tasks or events matched \"${searchQuery.trim()}\" in their title or notes.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(modifier = Modifier.height(16.dp))
-                                        OutlinedButton(
-                                            onClick = { searchQuery = "" },
-                                            modifier = Modifier.testTag("clear_search_empty_button")
-                                        ) {
-                                            Text("Clear Search")
+                                            Spacer(modifier = Modifier.height(14.dp))
+                                            ThreeDAnimatedText(
+                                                text = "No matching items",
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White,
+                                                depthColor = activeSectionColor.copy(alpha = 0.55f)
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = "No $activeTagName tasks or events matched \"${searchQuery.trim()}\" in their title or notes.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = Color.White.copy(alpha = 0.85f)
+                                            )
+                                            Spacer(modifier = Modifier.height(16.dp))
+                                            OutlinedButton(
+                                                onClick = { searchQuery = "" },
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                                modifier = Modifier.testTag("clear_search_empty_button")
+                                            ) {
+                                                Text("Clear Search")
+                                            }
                                         }
                                     }
                                 }
@@ -1525,12 +1543,18 @@ private fun ScheduleItemCard(
                                 .background(completedGreen.copy(alpha = 0.18f))
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         ) {
-                            Text(
-                                text = "Done",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = completedGreen
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                ThreeDInlineEmoji(emoji = "✅", fontSize = 11.sp)
+                                Text(
+                                    text = "Done",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = completedGreen
+                                )
+                            }
                         }
                     }
                     if (item.repeatDays.isNotEmpty()) {
@@ -1756,48 +1780,60 @@ private fun EmptyScheduleState(
     onAddClick: () -> Unit,
     onBulkAddClick: () -> Unit
 ) {
-    Column(
+    ThreeDAnimatedMediaStage(
+        drawableRes = R.drawable.img_3d_schedules_orb,
+        contentDescription = "3D schedule stage",
+        accentColor = accentColor,
+        cornerRadius = 26.dp,
+        scrimColor = Color(0xD8060B18),
         modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(accentColor.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = Icons.Filled.PlaylistAdd,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(32.dp)
+            ThreeDAnimatedEmoji(
+                emoji = "✨",
+                accentColor = accentColor,
+                size = 62.dp,
+                emojiFontSize = 28.sp,
+                enableOrbitRing = true
             )
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "No $tagName schedule items yet",
-            style = MaterialTheme.typography.titleLarge
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "Add a single entry, bulk-add multiple items at once, or ask the AI tab to build your schedule.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(
-                onClick = onAddClick,
-                colors = ButtonDefaults.buttonColors(containerColor = accentColor)
-            ) {
-                Text("Add Item", color = NamedColorPalette.onColorFor(accentColor))
-            }
-            OutlinedButton(onClick = onBulkAddClick) {
-                Text("Multi-Add")
+            Spacer(modifier = Modifier.height(14.dp))
+            ThreeDAnimatedText(
+                text = "No $tagName schedule items yet",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                depthColor = accentColor.copy(alpha = 0.55f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Add a single entry, bulk-add multiple items at once, or ask the AI tab to build your schedule.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.85f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = onAddClick,
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                ) {
+                    Text("Add Item", color = NamedColorPalette.onColorFor(accentColor))
+                }
+                OutlinedButton(
+                    onClick = onBulkAddClick,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                ) {
+                    Text("Multi-Add")
+                }
             }
         }
     }

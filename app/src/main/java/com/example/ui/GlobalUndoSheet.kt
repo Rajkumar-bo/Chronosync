@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.CustomTag
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSectionColors
@@ -119,18 +120,22 @@ fun GlobalUndoSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    ThreeDOrbIconBadge(
-                        icon = Icons.AutoMirrored.Filled.Undo,
-                        tint = accentColor,
-                        contentDescription = null,
-                        size = 44.dp,
-                        iconSize = 22.dp
+                    ThreeDAnimatedEmoji(
+                        emoji = "↩️",
+                        accentColor = accentColor,
+                        contentDescription = "Undo history",
+                        size = 46.dp,
+                        emojiFontSize = 22.sp,
+                        enableOrbitRing = true
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
+                        ThreeDAnimatedText(
                             text = "Undo Anything or Everything",
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            depthColor = accentColor.copy(alpha = 0.42f),
+                            extrusionDepthDp = 1.4f
                         )
                         Text(
                             text = "${undoEntries.size} reversible change(s) • ${redoEntries.size} redo ready",

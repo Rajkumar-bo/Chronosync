@@ -57,6 +57,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.firebase.GoogleSignInClient
@@ -170,69 +171,47 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 3D Hero Card with generated art
-            Box(
+            // Living 3D Hero Stage with generated art
+            ThreeDAnimatedMediaStage(
+                drawableRes = R.drawable.img_hero_chronosync,
+                contentDescription = "ChronoSync schedule and sync illustration",
+                accentColor = Color(0xFF38BDF8),
+                cornerRadius = 28.dp,
+                scrimColor = Color(0xC2070D1D),
+                tintOverlayAlpha = 0.42f,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
-                    .threeDHeroSlab(accentColor = Color(0xFF38BDF8), cornerRadius = 28.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .border(
-                        width = 1.dp,
-                        color = Color(0xFF38BDF8).copy(alpha = 0.28f),
-                        shape = RoundedCornerShape(28.dp)
-                    )
+                    .height(214.dp)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_hero_chronosync),
-                    contentDescription = "ChronoSync schedule and sync illustration",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color(0xCC070D1D)
-                                )
-                            )
-                        )
-                )
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(20.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF38BDF8).copy(alpha = 0.2f))
-                            .border(1.dp, Color(0xFF38BDF8), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Schedule,
-                            contentDescription = "ChronoSync logo",
-                            tint = Color(0xFF38BDF8),
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    ThreeDAnimatedEmoji(
+                        emoji = "⏳",
+                        accentColor = Color(0xFF38BDF8),
+                        contentDescription = "ChronoSync logo",
+                        size = 50.dp,
+                        emojiFontSize = 25.sp,
+                        enableOrbitRing = true
+                    )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text(
+                        ThreeDAnimatedText(
                             text = "ChronoSync",
                             style = MaterialTheme.typography.headlineLarge,
-                            color = Color.White
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            depthColor = Color(0xFF38BDF8).copy(alpha = 0.65f),
+                            extrusionDepthDp = 2.0f,
+                            enablePerspectiveFloat = true
                         )
                         Text(
-                            text = "Schedules • Auto Alarms • Multi-Timers • AI",
+                            text = "3D Schedules • Auto Alarms • Multi-Timers • AI",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFCBD5E1)
+                            color = Color(0xFFE2E8F0)
                         )
                     }
                 }
@@ -240,25 +219,25 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Feature highlights
+            // Feature highlights with 3D animated emoji medallions
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 FeatureRow(
-                    icon = Icons.Filled.CloudSync,
+                    emoji = "☁️",
                     accent = Color(0xFF38BDF8),
                     title = "Instant Cross-Device Google Sync",
                     subtitle = "Install on any device, sign in with Google, and every schedule, alarm, timer, color & AI chat restores automatically."
                 )
                 FeatureRow(
-                    icon = Icons.Filled.AlarmOn,
+                    emoji = "⏰",
                     accent = Color(0xFFF59E0B),
                     title = "Auto Alarms & 1-Click Multi-Timers",
                     subtitle = "Run College, Vacation, Call List & time-limited custom tags with automatic alarms and batch timers."
                 )
                 FeatureRow(
-                    icon = Icons.Filled.AutoAwesome,
+                    emoji = "🤖",
                     accent = Color(0xFFA78BFA),
                     title = "AI App Customizer & Named Colors",
                     subtitle = "Ask AI to edit schedules or recolor any section simply by typing a color name."
@@ -409,7 +388,7 @@ fun AuthScreen(
 
 @Composable
 private fun FeatureRow(
-    icon: ImageVector,
+    emoji: String,
     accent: Color,
     title: String,
     subtitle: String
@@ -417,32 +396,29 @@ private fun FeatureRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .threeDDepthCard(accentColor = accent, cornerRadius = 18.dp, elevation = 8.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(accent.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(22.dp)
-            )
-        }
+        ThreeDAnimatedEmoji(
+            emoji = emoji,
+            accentColor = accent,
+            size = 44.dp,
+            emojiFontSize = 21.sp
+        )
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
+            ThreeDAnimatedText(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                depthColor = accent.copy(alpha = 0.30f),
+                extrusionDepthDp = 1.0f,
+                enableShimmer = false
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(

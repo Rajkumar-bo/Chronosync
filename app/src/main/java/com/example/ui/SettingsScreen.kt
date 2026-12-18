@@ -72,6 +72,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.AppPreferences
 import com.example.data.SectionKey
 import com.example.ui.theme.AppTypographyTheme
@@ -161,44 +163,48 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Settings 3D Hero Banner
+        // Settings Living 3D Media Hero Banner
         item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .threeDHeroSlab(accentColor = settingsAccent, cornerRadius = 24.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(settingsAccent, settingsAccent.copy(alpha = 0.72f))
-                        )
-                    )
-                    .padding(18.dp)
+            ThreeDAnimatedMediaStage(
+                drawableRes = R.drawable.img_3d_schedules_orb,
+                contentDescription = "Settings and color studio 3D scene",
+                accentColor = settingsAccent,
+                cornerRadius = 24.dp,
+                scrimColor = Color(0xD6080D1C),
+                tintOverlayAlpha = 0.62f,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
+                        ThreeDAnimatedText(
                             text = "Settings & Color Studio",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = onSettingsAccent
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            depthColor = settingsAccent.copy(alpha = 0.58f),
+                            extrusionDepthDp = 1.6f
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Type any color name to theme every section + Google Cloud Auto-Sync",
+                            text = "3D effects, custom palettes, Undo, Google Sync & auto-updates",
                             style = MaterialTheme.typography.bodySmall,
-                            color = onSettingsAccent.copy(alpha = 0.88f)
+                            color = Color.White.copy(alpha = 0.88f)
                         )
                     }
-                    ThreeDOrbIconBadge(
-                        icon = Icons.Filled.Palette,
-                        tint = settingsAccent,
+                    Spacer(Modifier.width(12.dp))
+                    ThreeDAnimatedEmoji(
+                        emoji = "⚙️",
+                        accentColor = settingsAccent,
                         contentDescription = null,
-                        size = 46.dp,
-                        iconSize = 24.dp
+                        size = 50.dp,
+                        emojiFontSize = 25.sp,
+                        enableOrbitRing = true
                     )
                 }
             }

@@ -81,6 +81,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.BuiltInTags
 import com.example.data.CustomTag
 import com.example.data.ScheduleItem
@@ -183,12 +184,13 @@ fun StreamlinedScheduleHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ThreeDOrbIconBadge(
-                    icon = activeTagIcon,
-                    tint = activeSectionColor,
+                ThreeDAnimatedEmoji(
+                    emoji = sectionEmojiForTag(selectedTagId, isHistorySection),
+                    accentColor = activeSectionColor,
                     contentDescription = activeTagName,
-                    size = 38.dp,
-                    iconSize = 19.dp
+                    size = 40.dp,
+                    emojiFontSize = 20.sp,
+                    enableOrbitRing = isViewingActiveSessionTag
                 )
 
                 Column(modifier = Modifier.weight(1f)) {
@@ -205,11 +207,14 @@ fun StreamlinedScheduleHeader(
                             label = "streamlined_header_title",
                             modifier = Modifier.weight(1f, fill = false)
                         ) { titleText ->
-                            Text(
+                            ThreeDAnimatedText(
                                 text = titleText,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onSurface,
+                                depthColor = activeSectionColor.copy(alpha = 0.42f),
+                                extrusionDepthDp = 1.4f,
+                                enableShimmer = true,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -247,13 +252,12 @@ fun StreamlinedScheduleHeader(
                     }
                 }
 
-                Icon(
+                ThreeDAnimatedIcon(
                     imageVector = Icons.Filled.KeyboardArrowDown,
                     contentDescription = if (isDrawerExpanded) "Close header drawer" else "Open header drawer",
                     tint = activeSectionColor,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .graphicsLayer { rotationZ = chevronRotation }
+                    size = 22.dp,
+                    modifier = Modifier.graphicsLayer { rotationZ = chevronRotation }
                 )
             }
         }
@@ -269,17 +273,18 @@ fun StreamlinedScheduleHeader(
                     accentColor = sectionColors.addItem,
                     cornerRadius = 18.dp,
                     elevation = 10.dp,
-                    floating = false,
-                    specularSweep = false
+                    floating = true,
+                    specularSweep = true
                 )
                 .testTag("add_schedule_fab")
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(
+                ThreeDAnimatedIcon(
                     imageVector = Icons.Filled.Add,
                     contentDescription = "Add schedule item",
                     tint = NamedColorPalette.onColorFor(sectionColors.addItem),
-                    modifier = Modifier.size(24.dp)
+                    size = 26.dp,
+                    spinGentle = true
                 )
             }
         }
@@ -338,6 +343,7 @@ fun WeeklyDayFilterStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                ThreeDInlineEmoji(emoji = weekdayEmojiForIso(null), fontSize = 14.sp)
                 Text(
                     text = "All",
                     style = MaterialTheme.typography.labelLarge,
@@ -386,6 +392,7 @@ fun WeeklyDayFilterStrip(
                                 accentColor = accentColor,
                                 cornerRadius = 14.dp,
                                 elevation = 8.dp,
+                                floating = true,
                                 animateEntrance = false
                             )
                         } else Modifier
@@ -393,7 +400,7 @@ fun WeeklyDayFilterStrip(
                     .testTag("day_filter_${day.isoDay}")
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -401,6 +408,13 @@ fun WeeklyDayFilterStrip(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (isSelected || isToday) {
+                            ThreeDInlineEmoji(
+                                emoji = weekdayEmojiForIso(day.isoDay),
+                                fontSize = 12.sp,
+                                phaseOffset = day.isoDay * 0.7f
+                            )
+                        }
                         Text(
                             text = day.shortName,
                             style = MaterialTheme.typography.labelLarge,
@@ -773,11 +787,12 @@ private fun DrawerActionPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
+            ThreeDAnimatedIcon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = fg,
-                modifier = Modifier.size(18.dp)
+                size = 18.dp,
+                depthColor = Color.Black.copy(alpha = if (filled) 0.30f else 0.16f)
             )
             Text(
                 text = label,
