@@ -134,8 +134,10 @@ fun SettingsScreen(
     onInstallGitHubUpdateNow: () -> Unit = {},
     maxStudyMinutes: Int = HealthLimitPreferences.DEFAULT_MAX_STUDY_MINUTES,
     stretchBreakMinutes: Int = HealthLimitPreferences.DEFAULT_STRETCH_BREAK_MINUTES,
+    dailySittingLimitMinutes: Int = HealthLimitPreferences.DEFAULT_DAILY_SITTING_LIMIT_MINUTES,
     onChangeMaxStudyMinutes: (Int) -> Unit = {},
     onChangeStretchBreakMinutes: (Int) -> Unit = {},
+    onChangeDailySittingLimitMinutes: (Int) -> Unit = {},
     onRefreshHomeWidget: () -> Unit = {},
     onHomeWidgetNotice: (String) -> Unit = {}
 ) {
@@ -997,6 +999,43 @@ fun SettingsScreen(
                                 inactiveTrackColor = settingsAccent.copy(alpha = 0.24f)
                             ),
                             modifier = Modifier.testTag("health_limit_stretch_break_slider")
+                        )
+                    }
+
+                    // Daily Sitting Healthy Limit Slider
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Daily Sitting Healthy Cap",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "${dailySittingLimitMinutes / 60}h ${dailySittingLimitMinutes % 60}m (${dailySittingLimitMinutes}m)",
+                                fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = settingsAccent
+                            )
+                        }
+                        androidx.compose.material3.Slider(
+                            value = dailySittingLimitMinutes.toFloat(),
+                            onValueChange = {
+                                val snapped = ((it.roundToInt() + 7) / 15) * 15
+                                onChangeDailySittingLimitMinutes(snapped)
+                            },
+                            valueRange = 60f..480f,
+                            steps = 27,
+                            colors = androidx.compose.material3.SliderDefaults.colors(
+                                thumbColor = settingsAccent,
+                                activeTrackColor = settingsAccent,
+                                inactiveTrackColor = settingsAccent.copy(alpha = 0.24f)
+                            ),
+                            modifier = Modifier.testTag("health_limit_daily_sitting_slider")
                         )
                     }
                 }

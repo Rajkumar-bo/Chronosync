@@ -518,6 +518,9 @@ private fun AuthenticatedChronoWorkspace(
     var healthStretchBreakMinutes by remember {
         mutableIntStateOf(HealthLimitPreferences.loadStretchBreakMinutes(context))
     }
+    var healthDailySittingLimitMinutes by remember {
+        mutableIntStateOf(HealthLimitPreferences.loadDailySittingLimitMinutes(context))
+    }
     // Navigation bar sits directly ABOVE the bottom Up-Bar; starts tucked down cleanly and pops up when clicked
     var bottomBarVisible by remember { mutableStateOf(bottomBarAutoHideSeconds <= 0) }
     var dockRevealToken by remember { mutableIntStateOf(0) }
@@ -1162,6 +1165,7 @@ private fun AuthenticatedChronoWorkspace(
                                 scheduleChangeHistory = scheduleChangeHistory,
                                 onRestoreScheduleHistoryEntry = viewModel::restoreScheduleHistoryEntry,
                                 onClearScheduleChangeHistory = viewModel::clearScheduleChangeHistory,
+                                onApplySkippedHealthyShift = viewModel::applySkippedClassHealthyShift,
                                 darkTheme = activeDarkTheme,
                                 onToggleTheme = handleToggleTheme,
                                 onScrollDownHideBars = {
@@ -1483,6 +1487,7 @@ private fun AuthenticatedChronoWorkspace(
                                 bottomBarAutoHideSeconds = bottomBarAutoHideSeconds,
                                 maxStudyMinutes = healthMaxStudyMinutes,
                                 stretchBreakMinutes = healthStretchBreakMinutes,
+                                dailySittingLimitMinutes = healthDailySittingLimitMinutes,
                                 onChangeMaxStudyMinutes = { mins ->
                                     val norm = HealthLimitPreferences.normalizeMaxStudy(mins)
                                     healthMaxStudyMinutes = norm
@@ -1494,6 +1499,12 @@ private fun AuthenticatedChronoWorkspace(
                                     healthStretchBreakMinutes = norm
                                     HealthLimitPreferences.saveStretchBreakMinutes(context, norm)
                                     viewModel.showNotice("Mandatory ergonomic stretch break set to ${norm}m")
+                                },
+                                onChangeDailySittingLimitMinutes = { mins ->
+                                    val norm = HealthLimitPreferences.normalizeDailySittingLimit(mins)
+                                    healthDailySittingLimitMinutes = norm
+                                    HealthLimitPreferences.saveDailySittingLimitMinutes(context, norm)
+                                    viewModel.showNotice("Daily healthy sitting cap set to ${norm / 60}h ${norm % 60}m")
                                 },
                                 onRefreshHomeWidget = viewModel::refreshHomeScreenWidget,
                                 onHomeWidgetNotice = viewModel::showNotice,

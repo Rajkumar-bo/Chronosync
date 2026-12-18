@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelfImprovement
@@ -138,6 +139,7 @@ import com.example.viewmodel.ScheduleChangeHistoryEntry
 import com.example.viewmodel.ScheduleConflictDetector
 import com.example.viewmodel.ScheduleConflictReport
 import com.example.viewmodel.ScheduledMultiTimerPlanner
+import com.example.viewmodel.SkippedClassShiftPlan
 import com.example.viewmodel.TagSuggestionUiState
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -203,7 +205,8 @@ fun SchedulesScreen(
     onMarkPomodoroClassDone: () -> Unit = {},
     scheduleChangeHistory: List<ScheduleChangeHistoryEntry> = emptyList(),
     onRestoreScheduleHistoryEntry: (ScheduleChangeHistoryEntry) -> Unit = {},
-    onClearScheduleChangeHistory: () -> Unit = {}
+    onClearScheduleChangeHistory: () -> Unit = {},
+    onApplySkippedHealthyShift: (SkippedClassShiftPlan) -> Unit = {}
 ) {
     val context = LocalContext.current
     val sectionColors = LocalSectionColors.current
@@ -289,6 +292,8 @@ fun SchedulesScreen(
     var showConflictResolutionSheet by remember { mutableStateOf(false) }
     var conflictSheetCheckAllTabs by remember { mutableStateOf(false) }
     var isScheduleBarExpanded by rememberSaveable { mutableStateOf(false) }
+    var showSkippedShiftSheet by remember { mutableStateOf(false) }
+    var skippedShiftPreselectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val tabConflictReport = remember(filteredItems, customTags) {
         ScheduleConflictDetector.detectConflicts(filteredItems, customTags)
@@ -1244,6 +1249,14 @@ fun SchedulesScreen(
                                                     showDeleteSelectedConfirm = true
                                                 }
                                             },
+                                            onRescheduleSelected = {
+                                                if (selectedVisibleItems.isNotEmpty()) {
+                                                    haptics.tick()
+                                                    skippedShiftPreselectedIds = selectedVisibleItems.map { it.id }.toSet()
+                                                    showSkippedShiftSheet = true
+                                                }
+                                            },
+                                            rescheduleLabel = "Shift",
                                             onCancel = {
                                                 haptics.tick()
                                                 isSelectionMode = false
@@ -1263,16 +1276,34 @@ fun SchedulesScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Row(
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
+                                                TextButton(
+                                                    onClick = {
+                                                        haptics.tick()
+                                                        skippedShiftPreselectedIds = emptySet()
+                                                        showSkippedShiftSheet = true
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                    modifier = Modifier.testTag("open_skipped_shift_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.ScheduleSend,
+                                                        contentDescription = "Shift skipped classes with daily sitting healthy limits",
+                                                        modifier = Modifier.size(16.dp),
+                                                        tint = activeSectionColor
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Shift Skipped", color = activeSectionColor, maxLines = 1, softWrap = false)
+                                                }
                                                 TextButton(
                                                     onClick = {
                                                         haptics.tick()
                                                         isSelectionMode = true
                                                         selectedScheduleIds = emptySet()
                                                     },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                                     modifier = Modifier.testTag("schedule_select_multiple_button")
                                                 ) {
                                                     Icon(
@@ -1289,7 +1320,7 @@ fun SchedulesScreen(
                                                         haptics.heavyAction()
                                                         showDeleteAllConfirm = true
                                                     },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                                     modifier = Modifier.testTag("schedule_delete_all_inline_button")
                                                 ) {
                                                     Icon(
@@ -1299,7 +1330,7 @@ fun SchedulesScreen(
                                                         tint = MaterialTheme.colorScheme.error
                                                     )
                                                     Spacer(Modifier.width(4.dp))
-                                                    Text("Delete All", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                                                    Text("Delete", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
                                                 }
                                             }
                                         }
@@ -1424,6 +1455,21 @@ fun SchedulesScreen(
                             "Add Multiple Schedule Items",
                             color = NamedColorPalette.onColorFor(sectionColors.addItem)
                         )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tick()
+                            showCustomHubDialog = false
+                            skippedShiftPreselectedIds = emptySet()
+                            showSkippedShiftSheet = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hub_skipped_shift_button")
+                    ) {
+                        Icon(Icons.Filled.ScheduleSend, contentDescription = null, tint = activeSectionColor)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Shift Skipped Classes (Healthy Limits)")
                     }
                     OutlinedButton(
                         onClick = {
@@ -1609,6 +1655,32 @@ fun SchedulesScreen(
             onDismiss = {
                 showConflictResolutionSheet = false
                 onClearConflictResolution()
+            }
+        )
+    }
+
+    // Skipped Class Healthy Limit Selector & Auto-Shifter Sheet (works across any Custom or Built-in Tag)
+    if (showSkippedShiftSheet) {
+        val maxStudy = HealthLimitPreferences.loadMaxStudyMinutes(context)
+        val stretchBreak = HealthLimitPreferences.loadStretchBreakMinutes(context)
+        val dailySittingCap = HealthLimitPreferences.loadDailySittingLimitMinutes(context)
+        SkippedClassHealthyShiftSheet(
+            allSchedules = allSchedules,
+            customTags = customTags,
+            initialTagFilterId = selectedTagId,
+            initialSelectedIds = skippedShiftPreselectedIds,
+            maxStudyMinutes = maxStudy,
+            stretchBreakMinutes = stretchBreak,
+            dailySittingLimitMinutes = dailySittingCap,
+            accentColor = activeSectionColor,
+            onDismiss = {
+                showSkippedShiftSheet = false
+                skippedShiftPreselectedIds = emptySet()
+            },
+            onApplyShift = { shiftPlan ->
+                isSelectionMode = false
+                selectedScheduleIds = emptySet()
+                onApplySkippedHealthyShift(shiftPlan)
             }
         )
     }

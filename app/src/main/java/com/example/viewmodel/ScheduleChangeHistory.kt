@@ -18,6 +18,7 @@ enum class ScheduleChangeType(val label: String) {
     BULK_ADDED("Multi-Add"),
     EDITED("Edited"),
     MORNING_SHIFT("Shifted"),
+    HEALTHY_SHIFT("Healthy Shift"),
     AI_CONFLICT_FIX("AI Fixed"),
     TOGGLED("Toggled"),
     DELETED("Deleted"),
@@ -153,6 +154,7 @@ object ScheduleChangeHistoryPlanner {
 
             ScheduleChangeType.EDITED,
             ScheduleChangeType.MORNING_SHIFT,
+            ScheduleChangeType.HEALTHY_SHIFT,
             ScheduleChangeType.AI_CONFLICT_FIX -> {
                 val afterById = entry.afterSnapshots.associateBy { it.id }
                 entry.beforeSnapshots.take(maxLines).mapIndexed { idx, before ->
@@ -204,6 +206,7 @@ object ScheduleChangeHistoryPlanner {
             )
         }
 
+        val beforeIds = entry.beforeSnapshots.mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet()
         val toUpdate = mutableListOf<ScheduleSnapshotRecord>()
         val toRecreate = mutableListOf<ScheduleSnapshotRecord>()
         entry.beforeSnapshots.forEach { snap ->
@@ -213,10 +216,13 @@ object ScheduleChangeHistoryPlanner {
                 toRecreate.add(snap)
             }
         }
+        val extraSplitIdsToDelete = entry.afterSnapshots
+            .map { it.id }
+            .filter { it.isNotBlank() && it !in beforeIds && it in currentIds }
         return ScheduleRestorePlan(
             itemsToUpdate = toUpdate,
             itemsToRecreate = toRecreate,
-            addedIdsToDelete = emptyList()
+            addedIdsToDelete = extraSplitIdsToDelete
         )
     }
 

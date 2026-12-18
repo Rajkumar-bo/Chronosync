@@ -142,12 +142,15 @@ object HealthLimitPreferences {
     private const val PREFS_NAME = "chronosync_health_limit_prefs"
     private const val KEY_MAX_STUDY_MINUTES = "max_study_minutes"
     private const val KEY_STRETCH_BREAK_MINUTES = "stretch_break_minutes"
+    private const val KEY_DAILY_SITTING_LIMIT_MINUTES = "daily_sitting_limit_minutes"
 
     const val DEFAULT_MAX_STUDY_MINUTES = 30
     const val DEFAULT_STRETCH_BREAK_MINUTES = 5
+    const val DEFAULT_DAILY_SITTING_LIMIT_MINUTES = 240
 
     fun normalizeMaxStudy(raw: Int): Int = raw.coerceIn(15, 60)
     fun normalizeStretchBreak(raw: Int): Int = raw.coerceIn(3, 15)
+    fun normalizeDailySittingLimit(raw: Int): Int = raw.coerceIn(60, 480)
 
     fun loadMaxStudyMinutes(context: Context): Int {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -174,6 +177,20 @@ object HealthLimitPreferences {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_STRETCH_BREAK_MINUTES, normalized)
+            .apply()
+    }
+
+    fun loadDailySittingLimitMinutes(context: Context): Int {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return normalizeDailySittingLimit(prefs.getInt(KEY_DAILY_SITTING_LIMIT_MINUTES, DEFAULT_DAILY_SITTING_LIMIT_MINUTES))
+    }
+
+    fun saveDailySittingLimitMinutes(context: Context, minutes: Int) {
+        val normalized = normalizeDailySittingLimit(minutes)
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_DAILY_SITTING_LIMIT_MINUTES, normalized)
             .apply()
     }
 }

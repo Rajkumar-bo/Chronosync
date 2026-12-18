@@ -274,7 +274,8 @@ private fun ScheduleHistoryEntryCard(
         ScheduleChangeType.BULK_ADDED -> Color(0xFF10B981)
         ScheduleChangeType.EDITED -> Color(0xFF3B82F6)
         ScheduleChangeType.AI_CONFLICT_FIX -> Color(0xFF8B5CF6)
-        ScheduleChangeType.MORNING_SHIFT -> Color(0xFFF59E0B)
+        ScheduleChangeType.MORNING_SHIFT,
+        ScheduleChangeType.HEALTHY_SHIFT -> Color(0xFFF59E0B)
         ScheduleChangeType.TOGGLED -> Color(0xFF06B6D4)
         ScheduleChangeType.DELETED -> MaterialTheme.colorScheme.error
         ScheduleChangeType.RESTORED -> accentColor

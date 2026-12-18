@@ -243,6 +243,162 @@ class ChronoViewModel(
         }
     }
 
+    fun applySkippedClassHealthyShift(plan: SkippedClassShiftPlan) {
+        if (plan.slots.isEmpty()) return
+        val existingSchedules = currentSchedules()
+        val movedIds = plan.slots.map { it.sourceItem.id }.toSet()
+        val today = todayDateKey()
+
+        plan.slots.forEach { slot ->
+            val oldKey = ScheduledMultiTimerPlanner.slotKey(today, slot.sourceItem.id, slot.originalTimeMinutes)
+            val newKey = ScheduledMultiTimerPlanner.slotKey(today, slot.sourceItem.id, slot.shiftedStartMinutes)
+            autoCompletedScheduleKeys.remove(oldKey)
+            autoTriggeredSlotKeys.remove(oldKey)
+            dismissedSlotKeys.remove(oldKey)
+            autoCompletedScheduleKeys.remove(newKey)
+            autoTriggeredSlotKeys.remove(newKey)
+            dismissedSlotKeys.remove(newKey)
+        }
+
+        val staleRuns = _activeTimers.value.filter { it.scheduleId in movedIds }
+        if (staleRuns.isNotEmpty()) {
+            stopAndCancelTimerRuns(staleRuns)
+            _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId in movedIds }
+        }
+        lastStaleTimerSweepSignature = null
+
+        viewModelScope.launch {
+            val prefs = preferencesState.value
+            val alarmsBySchedule = currentAlarms().groupBy { it.scheduleId }
+            val timersBySchedule = currentTimers().groupBy { it.scheduleId }
+            var nextSortOrder = (existingSchedules.maxOfOrNull { it.sortOrder } ?: -1L) + 1L
+            val beforeSnapshots = plan.slots
+                .distinctBy { it.sourceItem.id }
+                .map { ScheduleSnapshotRecord.fromScheduleItem(it.sourceItem) }
+            val afterSnapshots = mutableListOf<ScheduleSnapshotRecord>()
+            var appliedCount = 0
+            var deferredAppliedCount = 0
+
+            plan.slots.forEach { slot ->
+                val src = slot.sourceItem
+                val targetEnabled = !slot.deferredOverDailyCap
+                val updatedNote = if (slot.deferredOverDailyCap && !src.notes.contains("Daily cap", ignoreCase = true)) {
+                    val base = src.notes.trim()
+                    if (base.isEmpty()) slot.deferralReason else "$base • ${slot.deferralReason}"
+                } else {
+                    src.notes
+                }
+
+                if (slot.isPrimaryReplacement) {
+                    val res = repository.updateScheduleItem(
+                        scheduleId = src.id,
+                        title = slot.resultingTitle,
+                        notes = updatedNote,
+                        timeMinutes = slot.shiftedStartMinutes,
+                        durationMinutes = slot.shiftedDurationMinutes,
+                        enabled = targetEnabled
+                    )
+                    if (res.isSuccess) {
+                        appliedCount++
+                        if (!targetEnabled) deferredAppliedCount++
+                        afterSnapshots.add(
+                            ScheduleSnapshotRecord.fromScheduleItem(
+                                src.copy(
+                                    title = slot.resultingTitle,
+                                    notes = updatedNote,
+                                    timeMinutes = slot.shiftedStartMinutes,
+                                    durationMinutes = slot.shiftedDurationMinutes,
+                                    enabled = targetEnabled
+                                )
+                            )
+                        )
+                        val triggerMin = (slot.shiftedStartMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
+                        alarmsBySchedule[src.id].orEmpty().forEach { alarm ->
+                            repository.updateAlarm(
+                                alarmId = alarm.id,
+                                enabled = targetEnabled,
+                                timeMinutes = triggerMin,
+                                label = slot.resultingTitle
+                            ).onSuccess {
+                                val updatedAlarm = alarm.copy(
+                                    enabled = targetEnabled,
+                                    timeMinutes = triggerMin,
+                                    label = slot.resultingTitle
+                                )
+                                if (updatedAlarm.enabled) scheduleAlarmIfAllowed(updatedAlarm)
+                                else alarmScheduler.cancelAlarm(updatedAlarm.id)
+                            }
+                        }
+                        val nextTimerSec = (slot.shiftedDurationMinutes * 60L).coerceIn(1L, 86400L)
+                        timersBySchedule[src.id].orEmpty().forEach { timer ->
+                            repository.updateTimerDuration(timer.id, nextTimerSec)
+                        }
+                    }
+                } else {
+                    val tempHours = if (src.durationHours > 0L) src.durationHours else 24L
+                    val splitDraft = ScheduleDraft(
+                        title = slot.resultingTitle,
+                        notes = updatedNote,
+                        tagId = src.tagId,
+                        timeMinutes = slot.shiftedStartMinutes,
+                        durationMinutes = slot.shiftedDurationMinutes,
+                        enabled = targetEnabled,
+                        autoAlarm = src.autoAlarm,
+                        autoTimer = src.autoTimer,
+                        permanent = src.permanent,
+                        tempDurationHours = tempHours
+                    )
+                    repository.addScheduleItem(splitDraft, nextSortOrder++).onSuccess { newId ->
+                        appliedCount++
+                        if (!targetEnabled) deferredAppliedCount++
+                        afterSnapshots.add(ScheduleSnapshotRecord.fromDraft(splitDraft, id = newId))
+                        if (targetEnabled && prefs.autoAlarmEnabled && splitDraft.autoAlarm) {
+                            val triggerMin = (splitDraft.timeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
+                            repository.addAlarm(
+                                label = splitDraft.title,
+                                timeMinutes = triggerMin,
+                                enabled = true,
+                                fromSchedule = true,
+                                scheduleId = newId,
+                                tagId = splitDraft.tagId,
+                                repeatDaily = splitDraft.permanent || splitDraft.tempDurationHours >= 24L
+                            ).onSuccess { scheduleAlarmIfAllowed(it) }
+                        }
+                        if (targetEnabled && prefs.autoTimerEnabled && splitDraft.autoTimer) {
+                            repository.addTimer(
+                                label = splitDraft.title,
+                                durationSeconds = (splitDraft.durationMinutes * 60L).coerceIn(1L, 86400L),
+                                selectedForBatch = true,
+                                fromSchedule = true,
+                                scheduleId = newId,
+                                groupName = BuiltInTags.displayName(splitDraft.tagId, currentCustomTags())
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (afterSnapshots.isNotEmpty()) {
+                val activeCount = appliedCount - deferredAppliedCount
+                recordScheduleHistory(
+                    changeType = ScheduleChangeType.HEALTHY_SHIFT,
+                    summary = "Healthy shift: ${plan.selectedSourceClassCount} skipped class(es) -> $activeCount active block(s), ${plan.stretchBreakCount} stretch break(s)",
+                    affectedTagId = beforeSnapshots.firstOrNull()?.tagId ?: BuiltInTags.COLLEGE,
+                    beforeSnapshots = beforeSnapshots,
+                    afterSnapshots = afterSnapshots
+                )
+            }
+            syncScheduledTimersWithClock()
+            refreshStatusNotifications()
+            if (appliedCount > 0) {
+                val deferNote = if (deferredAppliedCount > 0) " ($deferredAppliedCount paused at ${plan.dailySittingCapMinutes}m daily cap)" else ""
+                postNotice("Shifted ${plan.selectedSourceClassCount} class(es) into healthy blocks$deferNote")
+            } else {
+                postNotice("Could not apply skipped class healthy shift")
+            }
+        }
+    }
+
     private fun <T> Flow<T>.toUiState(label: String): StateFlow<UiState<T>> =
         this.map<T, UiState<T>> { UiState.Success(it) }
             .catch { error ->
