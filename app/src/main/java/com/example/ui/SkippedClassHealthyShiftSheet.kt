@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.SelfImprovement
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -55,8 +57,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +81,7 @@ import com.example.data.CustomTag
 import com.example.data.ScheduleItem
 import com.example.data.formatTime12h
 import com.example.data.todayDateKey
+import com.example.data.todayWeekdayIso
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
@@ -91,6 +98,7 @@ fun SkippedClassHealthyShiftSheet(
     customTags: List<CustomTag>,
     initialTagFilterId: String,
     initialSelectedIds: Set<String> = emptySet(),
+    selectedDayIso: Int? = todayWeekdayIso(),
     maxStudyMinutes: Int,
     stretchBreakMinutes: Int,
     dailySittingLimitMinutes: Int,
@@ -125,14 +133,52 @@ fun SkippedClassHealthyShiftSheet(
                     nowMinutes = nowMinutes,
                     todayKey = todayKey,
                     tagFilterId = if (initialFilter == FILTER_ALL_CUSTOM_AND_BUILT_IN) null else initialFilter,
-                    customTags = customTags
+                    customTags = customTags,
+                    dayOfWeekIso = selectedDayIso
                 )
             }
         )
     }
-    var anchorStartMinutes by remember {
-        mutableLongStateOf(SkippedClassHealthyShifter.defaultAnchorStartMinutes(nowMinutes))
+
+    val afterLastTakenMinutes = remember(allSchedules, selectedIds, todayKey, stretchBreakMinutes, selectedDayIso) {
+        SkippedClassHealthyShifter.afterLastTakenClassMinutes(
+            allSchedules = allSchedules,
+            selectedSkippedIds = selectedIds,
+            todayKey = todayKey,
+            stretchBreakMinutes = stretchBreakMinutes,
+            dayOfWeekIso = selectedDayIso
+        )
     }
+    val afterLastClassMinutes = remember(allSchedules, selectedIds, todayKey, stretchBreakMinutes, selectedDayIso) {
+        SkippedClassHealthyShifter.afterLastClassStartMinutes(
+            allSchedules = allSchedules,
+            selectedSkippedIds = selectedIds,
+            todayKey = todayKey,
+            stretchBreakMinutes = stretchBreakMinutes,
+            dayOfWeekIso = selectedDayIso
+        )
+    }
+    val recommendedAnchorMinutes = remember(allSchedules, selectedIds, nowMinutes, todayKey, stretchBreakMinutes, selectedDayIso) {
+        SkippedClassHealthyShifter.resolvedDefaultAnchorMinutes(
+            allSchedules = allSchedules,
+            selectedSkippedIds = selectedIds,
+            nowMinutes = nowMinutes,
+            todayKey = todayKey,
+            stretchBreakMinutes = stretchBreakMinutes,
+            dayOfWeekIso = selectedDayIso
+        )
+    }
+
+    var hasCustomAnchor by remember { mutableStateOf(false) }
+    var anchorStartMinutes by remember {
+        mutableLongStateOf(recommendedAnchorMinutes)
+    }
+    LaunchedEffect(recommendedAnchorMinutes, hasCustomAnchor) {
+        if (!hasCustomAnchor) {
+            anchorStartMinutes = recommendedAnchorMinutes
+        }
+    }
+    var showCustomTimePicker by remember { mutableStateOf(false) }
     var enforceDailyCap by remember { mutableStateOf(true) }
 
     val tagFilterOptions = remember(allSchedules, customTags) {
@@ -154,8 +200,10 @@ fun SkippedClassHealthyShiftSheet(
         }
     }
 
-    val visibleClasses = remember(allSchedules, activeTagFilter, customTags) {
-        val sorted = allSchedules.sortedWith(compareBy<ScheduleItem>({ it.timeMinutes }, { it.sortOrder }))
+    val visibleClasses = remember(allSchedules, activeTagFilter, customTags, selectedDayIso, initialSelectedIds) {
+        val sorted = allSchedules
+            .filter { selectedDayIso == null || it.runsOnDay(selectedDayIso) || it.id in initialSelectedIds }
+            .sortedWith(compareBy<ScheduleItem>({ it.timeMinutes }, { it.sortOrder }))
         if (activeTagFilter == FILTER_ALL_CUSTOM_AND_BUILT_IN) {
             sorted
         } else {
@@ -170,7 +218,8 @@ fun SkippedClassHealthyShiftSheet(
         maxStudyMinutes,
         stretchBreakMinutes,
         dailySittingLimitMinutes,
-        enforceDailyCap
+        enforceDailyCap,
+        selectedDayIso
     ) {
         SkippedClassHealthyShifter.planHealthyShift(
             allSchedules = allSchedules,
@@ -179,7 +228,8 @@ fun SkippedClassHealthyShiftSheet(
             maxContinuousMinutes = maxStudyMinutes,
             stretchBreakMinutes = stretchBreakMinutes,
             dailySittingCapMinutes = dailySittingLimitMinutes,
-            enforceDailyCap = enforceDailyCap
+            enforceDailyCap = enforceDailyCap,
+            dayOfWeekIso = selectedDayIso
         )
     }
 
@@ -367,7 +417,8 @@ fun SkippedClassHealthyShiftSheet(
                             val missed = SkippedClassHealthyShifter.suggestMissedTodayIds(
                                 schedules = visibleClasses,
                                 nowMinutes = nowMinutes,
-                                todayKey = todayKey
+                                todayKey = todayKey,
+                                dayOfWeekIso = selectedDayIso
                             )
                             selectedIds = selectedIds + missed
                         },
@@ -495,6 +546,14 @@ fun SkippedClassHealthyShiftSheet(
                                         fontFamily = JetBrainsMonoFontFamily,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (item.repeatDays.isNotEmpty()) {
+                                        Text(
+                                            text = item.repeatDaysLabel(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = itemColor,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
                                     if (needsSplit) {
                                         Text(
                                             text = "Auto-splits (>${maxStudyMinutes}m)",
@@ -534,7 +593,7 @@ fun SkippedClassHealthyShiftSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text("Shift Starting At", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     text = formatTime12h(anchorStartMinutes),
@@ -543,12 +602,26 @@ fun SkippedClassHealthyShiftSheet(
                                     fontWeight = FontWeight.Bold,
                                     color = accentColor
                                 )
+                                val anchorSourceNote = when {
+                                    afterLastTakenMinutes != null && anchorStartMinutes == afterLastTakenMinutes ->
+                                        "Right after your last taken class (+${stretchBreakMinutes}m break)"
+                                    afterLastClassMinutes != null && anchorStartMinutes == afterLastClassMinutes ->
+                                        "Right after your last scheduled class (+${stretchBreakMinutes}m break)"
+                                    hasCustomAnchor -> "Custom start time selected"
+                                    else -> "Earliest free window from current time"
+                                }
+                                Text(
+                                    text = anchorSourceNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
                                         haptics.tick()
-                                        anchorStartMinutes = (anchorStartMinutes - 15L).coerceAtLeast(360L)
+                                        hasCustomAnchor = true
+                                        anchorStartMinutes = (anchorStartMinutes - 15L).coerceAtLeast(0L)
                                     },
                                     modifier = Modifier.testTag("shift_anchor_minus_15")
                                 ) {
@@ -557,7 +630,8 @@ fun SkippedClassHealthyShiftSheet(
                                 IconButton(
                                     onClick = {
                                         haptics.tick()
-                                        anchorStartMinutes = (anchorStartMinutes + 15L).coerceAtMost(1350L)
+                                        hasCustomAnchor = true
+                                        anchorStartMinutes = (anchorStartMinutes + 15L).coerceAtMost(1380L)
                                     },
                                     modifier = Modifier.testTag("shift_anchor_plus_15")
                                 ) {
@@ -570,24 +644,60 @@ fun SkippedClassHealthyShiftSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val nextSlot = SkippedClassHealthyShifter.defaultAnchorStartMinutes(nowMinutes)
-                            val presets = listOf(
-                                "Next (${formatTime12h(nextSlot)})" to nextSlot,
-                                "4:00 PM" to 960L,
-                                "5:30 PM" to 1050L,
-                                "7:30 PM" to 1170L
-                            )
-                            presets.forEach { (label, mins) ->
+                            val nowSlot = SkippedClassHealthyShifter.defaultAnchorStartMinutes(nowMinutes)
+                            if (afterLastTakenMinutes != null) {
                                 FilterChip(
-                                    selected = anchorStartMinutes == mins,
+                                    selected = anchorStartMinutes == afterLastTakenMinutes,
                                     onClick = {
                                         haptics.tick()
-                                        anchorStartMinutes = mins
+                                        hasCustomAnchor = false
+                                        anchorStartMinutes = afterLastTakenMinutes
                                     },
-                                    label = { Text(label) }
+                                    label = { Text("After Taken (${formatTime12h(afterLastTakenMinutes)})") },
+                                    modifier = Modifier.testTag("shift_anchor_after_taken_chip")
                                 )
+                            }
+                            if (afterLastClassMinutes != null && afterLastClassMinutes != afterLastTakenMinutes) {
+                                FilterChip(
+                                    selected = anchorStartMinutes == afterLastClassMinutes,
+                                    onClick = {
+                                        haptics.tick()
+                                        hasCustomAnchor = false
+                                        anchorStartMinutes = afterLastClassMinutes
+                                    },
+                                    label = { Text("After Last (${formatTime12h(afterLastClassMinutes)})") },
+                                    modifier = Modifier.testTag("shift_anchor_after_last_chip")
+                                )
+                            }
+                            FilterChip(
+                                selected = anchorStartMinutes == nowSlot,
+                                onClick = {
+                                    haptics.tick()
+                                    hasCustomAnchor = true
+                                    anchorStartMinutes = nowSlot
+                                },
+                                label = { Text("Now (${formatTime12h(nowSlot)})") },
+                                modifier = Modifier.testTag("shift_anchor_now_chip")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.tick()
+                                    showCustomTimePicker = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("shift_anchor_custom_time_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AccessTime,
+                                    contentDescription = "Choose custom start time",
+                                    tint = accentColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Custom Time", color = accentColor, maxLines = 1)
                             }
                         }
 
@@ -781,6 +891,70 @@ fun SkippedClassHealthyShiftSheet(
                 }
             }
         }
+    }
+
+    if (showCustomTimePicker) {
+        val initHour = (anchorStartMinutes / 60L).toInt().coerceIn(0, 23)
+        val initMinute = (anchorStartMinutes % 60L).toInt().coerceIn(0, 59)
+        val pickerState = rememberTimePickerState(
+            initialHour = initHour,
+            initialMinute = initMinute,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showCustomTimePicker = false },
+            title = {
+                Text(
+                    text = "Shift Skipped Classes After",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Pick exact start time for skipped classes:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TimePicker(
+                        state = pickerState,
+                        colors = TimePickerDefaults.colors(
+                            selectorColor = accentColor,
+                            clockDialSelectedContentColor = NamedColorPalette.onColorFor(accentColor),
+                            timeSelectorSelectedContainerColor = accentColor.copy(alpha = 0.22f),
+                            timeSelectorSelectedContentColor = accentColor
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        hasCustomAnchor = true
+                        anchorStartMinutes = (pickerState.hour * 60L + pickerState.minute).coerceIn(0L, 1380L)
+                        showCustomTimePicker = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                    modifier = Modifier.testTag("shift_custom_time_confirm_button")
+                ) {
+                    Text("Set Time", color = NamedColorPalette.onColorFor(accentColor))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showCustomTimePicker = false },
+                    modifier = Modifier.testTag("shift_custom_time_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

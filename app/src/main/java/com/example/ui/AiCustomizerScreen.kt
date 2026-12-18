@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,6 +95,7 @@ fun AiCustomizerScreen(
     canRetry: Boolean = false,
     aiProviderConfig: AiProviderConfig = AiProviderConfig(),
     onOpenAiProviderSetup: () -> Unit = {},
+    onOpenAiThemeDialog: () -> Unit = {},
     onNewChat: () -> Unit,
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
@@ -288,6 +290,78 @@ fun AiCustomizerScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                }
+            }
+        }
+
+        // 3D Firebase AI Logic Palette & Typography Studio launcher
+        Surface(
+            onClick = {
+                haptics.tick()
+                onOpenAiThemeDialog()
+            },
+            shape = RoundedCornerShape(16.dp),
+            color = aiAccent.copy(alpha = 0.12f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .heightIn(min = 48.dp)
+                .threeDDepthCard(
+                    accentColor = aiAccent,
+                    cornerRadius = 16.dp,
+                    elevation = 6.dp,
+                    specularSweep = false,
+                    animateEntrance = false
+                )
+                .border(1.dp, aiAccent.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                .testTag("open_ai_theme_dialog_button")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Palette,
+                        contentDescription = "AI Palette & Typography Generator",
+                        tint = aiAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "AI Palette & Typography Studio",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Generate custom 8-section colors & Google Font pairings with Gemini",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = aiAccent
+                ) {
+                    Text(
+                        text = "Open Studio",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = onAiAccent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
             }
         }

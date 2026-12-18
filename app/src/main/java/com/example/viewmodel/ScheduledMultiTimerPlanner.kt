@@ -228,12 +228,14 @@ object ScheduledMultiTimerPlanner {
         nowEpochMillis: Long,
         todayKey: String,
         tagFilter: String? = null,
-        customTags: List<CustomTag> = emptyList()
+        customTags: List<CustomTag> = emptyList(),
+        todayWeekdayIso: Int = com.example.data.todayWeekdayIso(nowEpochMillis)
     ): List<ScheduledTimerEntry> {
         val normalizedTag = tagFilter?.takeIf { it.isNotBlank() }
         val eligibleSchedules = schedules.filter { item ->
             item.enabled &&
                 item.id.isNotBlank() &&
+                item.runsOnDay(todayWeekdayIso) &&
                 !item.isExpired(nowEpochMillis) &&
                 !item.isCompletedToday(todayKey) &&
                 (normalizedTag == null || matchesTag(item.tagId, normalizedTag, customTags))
@@ -655,7 +657,8 @@ object ScheduledMultiTimerPlanner {
         nowEpochMillis: Long,
         todayKey: String,
         alreadyAutoCompletedKeys: Set<String> = emptySet(),
-        manuallyUncheckedKeys: Set<String> = emptySet()
+        manuallyUncheckedKeys: Set<String> = emptySet(),
+        todayWeekdayIso: Int = com.example.data.todayWeekdayIso(nowEpochMillis)
     ): List<ScheduleItem> {
         val activeLiveScheduleIds = activeTimers
             .filter { !it.finished && !it.waitingForSchedule && it.scheduleId.isNotBlank() }
@@ -664,6 +667,7 @@ object ScheduledMultiTimerPlanner {
 
         return schedules.filter { item ->
             if (item.id.isBlank() || !item.enabled) return@filter false
+            if (!item.runsOnDay(todayWeekdayIso)) return@filter false
             if (item.isExpired(nowEpochMillis)) return@filter false
             if (item.isCompletedToday(todayKey)) return@filter false
             if (item.id in activeLiveScheduleIds) return@filter false

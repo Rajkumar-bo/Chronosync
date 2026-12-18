@@ -16,6 +16,7 @@ import com.example.data.AiProviderStore
 import com.example.data.AiTagSuggestion
 import com.example.data.AlarmItem
 import com.example.data.AppPreferences
+import com.example.data.AiGeneratedThemeBundle
 import com.example.data.BuiltInTags
 import com.example.data.ChronoDataSource
 import com.example.data.CustomTag
@@ -30,7 +31,9 @@ import com.example.data.formatTime12h
 import com.example.data.todayDateKey
 import com.example.export.ImportedScheduleBundle
 import com.example.ui.HealthLimitPreferences
+import com.example.ui.theme.AppTypographyTheme
 import com.example.ui.theme.NamedColorPalette
+import com.example.ui.theme.ThemePreferenceCache
 import com.example.updater.AutoSyncAndUpdatePreferences
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -189,6 +192,8 @@ class ChronoViewModel(
             var movedCount = 0
             val movedBefore = mutableListOf<ScheduleSnapshotRecord>()
             val movedAfter = mutableListOf<ScheduleSnapshotRecord>()
+            val alarmsBeforeUndo = mutableListOf<AlarmSnapshotRecord>()
+            val alarmsAfterUndo = mutableListOf<AlarmSnapshotRecord>()
             option.moves.forEach { move ->
                 val item = schedulesById[move.scheduleId] ?: return@forEach
                 val res = repository.updateScheduleItem(
@@ -206,19 +211,20 @@ class ChronoViewModel(
                     if (syncPhoneAlarms) {
                         val triggerMin = (move.suggestedTimeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
                         alarmsBySchedule[item.id].orEmpty().forEach { alarm ->
+                            alarmsBeforeUndo.add(AlarmSnapshotRecord.fromAlarmItem(alarm))
                             repository.updateAlarm(
                                 alarmId = alarm.id,
                                 enabled = true,
                                 timeMinutes = triggerMin,
                                 label = item.title
                             ).onSuccess {
-                                scheduleAlarmIfAllowed(
-                                    alarm.copy(
-                                        enabled = true,
-                                        timeMinutes = triggerMin,
-                                        label = item.title
-                                    )
+                                val updatedAlarm = alarm.copy(
+                                    enabled = true,
+                                    timeMinutes = triggerMin,
+                                    label = item.title
                                 )
+                                scheduleAlarmIfAllowed(updatedAlarm)
+                                alarmsAfterUndo.add(AlarmSnapshotRecord.fromAlarmItem(updatedAlarm))
                             }
                         }
                     }
@@ -231,6 +237,17 @@ class ChronoViewModel(
                     affectedTagId = movedBefore.first().tagId,
                     beforeSnapshots = movedBefore,
                     afterSnapshots = movedAfter
+                )
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.SCHEDULES,
+                        title = "AI Conflict Fix: ${option.optionTitle}",
+                        detail = "Rescheduled $movedCount event(s)",
+                        beforeSchedules = movedBefore,
+                        afterSchedules = movedAfter,
+                        beforeAlarms = alarmsBeforeUndo,
+                        afterAlarms = alarmsAfterUndo
+                    )
                 )
             }
             _conflictResolutionState.value = ConflictResolutionUiState.Idle
@@ -276,6 +293,10 @@ class ChronoViewModel(
                 .distinctBy { it.sourceItem.id }
                 .map { ScheduleSnapshotRecord.fromScheduleItem(it.sourceItem) }
             val afterSnapshots = mutableListOf<ScheduleSnapshotRecord>()
+            val beforeAlarmsUndo = mutableListOf<AlarmSnapshotRecord>()
+            val afterAlarmsUndo = mutableListOf<AlarmSnapshotRecord>()
+            val beforeTimersUndo = mutableListOf<TimerSnapshotRecord>()
+            val afterTimersUndo = mutableListOf<TimerSnapshotRecord>()
             var appliedCount = 0
             var deferredAppliedCount = 0
 
@@ -314,6 +335,7 @@ class ChronoViewModel(
                         )
                         val triggerMin = (slot.shiftedStartMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
                         alarmsBySchedule[src.id].orEmpty().forEach { alarm ->
+                            beforeAlarmsUndo.add(AlarmSnapshotRecord.fromAlarmItem(alarm))
                             repository.updateAlarm(
                                 alarmId = alarm.id,
                                 enabled = targetEnabled,
@@ -327,11 +349,15 @@ class ChronoViewModel(
                                 )
                                 if (updatedAlarm.enabled) scheduleAlarmIfAllowed(updatedAlarm)
                                 else alarmScheduler.cancelAlarm(updatedAlarm.id)
+                                afterAlarmsUndo.add(AlarmSnapshotRecord.fromAlarmItem(updatedAlarm))
                             }
                         }
                         val nextTimerSec = (slot.shiftedDurationMinutes * 60L).coerceIn(1L, 86400L)
                         timersBySchedule[src.id].orEmpty().forEach { timer ->
-                            repository.updateTimerDuration(timer.id, nextTimerSec)
+                            beforeTimersUndo.add(TimerSnapshotRecord.fromTimerItem(timer))
+                            if (repository.updateTimerDuration(timer.id, nextTimerSec).isSuccess) {
+                                afterTimersUndo.add(TimerSnapshotRecord.fromTimerItem(timer.copy(durationSeconds = nextTimerSec)))
+                            }
                         }
                     }
                 } else {
@@ -346,7 +372,8 @@ class ChronoViewModel(
                         autoAlarm = src.autoAlarm,
                         autoTimer = src.autoTimer,
                         permanent = src.permanent,
-                        tempDurationHours = tempHours
+                        tempDurationHours = tempHours,
+                        repeatDays = src.repeatDays
                     )
                     repository.addScheduleItem(splitDraft, nextSortOrder++).onSuccess { newId ->
                         appliedCount++
@@ -362,17 +389,34 @@ class ChronoViewModel(
                                 scheduleId = newId,
                                 tagId = splitDraft.tagId,
                                 repeatDaily = splitDraft.permanent || splitDraft.tempDurationHours >= 24L
-                            ).onSuccess { scheduleAlarmIfAllowed(it) }
+                            ).onSuccess { createdAlarm ->
+                                scheduleAlarmIfAllowed(createdAlarm)
+                                afterAlarmsUndo.add(AlarmSnapshotRecord.fromAlarmItem(createdAlarm))
+                            }
                         }
                         if (targetEnabled && prefs.autoTimerEnabled && splitDraft.autoTimer) {
+                            val durSec = (splitDraft.durationMinutes * 60L).coerceIn(1L, 86400L)
+                            val grp = BuiltInTags.displayName(splitDraft.tagId, currentCustomTags())
                             repository.addTimer(
                                 label = splitDraft.title,
-                                durationSeconds = (splitDraft.durationMinutes * 60L).coerceIn(1L, 86400L),
+                                durationSeconds = durSec,
                                 selectedForBatch = true,
                                 fromSchedule = true,
                                 scheduleId = newId,
-                                groupName = BuiltInTags.displayName(splitDraft.tagId, currentCustomTags())
-                            )
+                                groupName = grp
+                            ).onSuccess { tId ->
+                                afterTimersUndo.add(
+                                    TimerSnapshotRecord(
+                                        id = tId,
+                                        label = splitDraft.title,
+                                        durationSeconds = durSec,
+                                        selectedForBatch = true,
+                                        fromSchedule = true,
+                                        scheduleId = newId,
+                                        groupName = grp
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -386,6 +430,19 @@ class ChronoViewModel(
                     affectedTagId = beforeSnapshots.firstOrNull()?.tagId ?: BuiltInTags.COLLEGE,
                     beforeSnapshots = beforeSnapshots,
                     afterSnapshots = afterSnapshots
+                )
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.SCHEDULES,
+                        title = "Healthy Shift (${plan.selectedSourceClassCount} skipped)",
+                        detail = "$activeCount block(s) shifted starting ${formatTime12h(plan.anchorStartMinutes)}",
+                        beforeSchedules = beforeSnapshots,
+                        afterSchedules = afterSnapshots,
+                        beforeAlarms = beforeAlarmsUndo,
+                        afterAlarms = afterAlarmsUndo,
+                        beforeTimers = beforeTimersUndo,
+                        afterTimers = afterTimersUndo
+                    )
                 )
             }
             syncScheduledTimersWithClock()
@@ -563,6 +620,25 @@ class ChronoViewModel(
     val scheduleChangeHistory: StateFlow<List<ScheduleChangeHistoryEntry>> =
         _scheduleChangeHistory.asStateFlow()
 
+    private val _typographyThemeState = MutableStateFlow(
+        ThemePreferenceCache.loadTypographyTheme(alarmScheduler.appContext)
+    )
+    val typographyThemeState: StateFlow<AppTypographyTheme> =
+        _typographyThemeState.asStateFlow()
+
+    private val _globalUndoStack = MutableStateFlow(
+        GlobalUndoStore.loadUndoStack(alarmScheduler.appContext, currentUserId)
+    )
+    val globalUndoStack: StateFlow<List<GlobalUndoEntry>> = _globalUndoStack.asStateFlow()
+
+    private val _globalRedoStack = MutableStateFlow(
+        GlobalUndoStore.loadRedoStack(alarmScheduler.appContext, currentUserId)
+    )
+    val globalRedoStack: StateFlow<List<GlobalUndoEntry>> = _globalRedoStack.asStateFlow()
+
+    @Volatile
+    private var isApplyingUndoRedo = false
+
     private val autoTriggeredSlotKeys = mutableSetOf<String>()
     private val dismissedSlotKeys = mutableSetOf<String>()
     private val autoCompletedScheduleKeys = mutableSetOf<String>()
@@ -601,6 +677,253 @@ class ChronoViewModel(
             .putInt("sessions_$currentUserId", state.completedFocusSessionsToday)
             .putInt("minutes_$currentUserId", state.completedFocusMinutesToday)
             .apply()
+    }
+
+    private fun recordGlobalUndo(entry: GlobalUndoEntry) {
+        if (isApplyingUndoRedo) return
+        val nextUndo = GlobalUndoPlanner.pushEntry(_globalUndoStack.value, entry)
+        _globalUndoStack.value = nextUndo
+        _globalRedoStack.value = emptyList()
+        GlobalUndoStore.saveUndoStack(alarmScheduler.appContext, currentUserId, nextUndo)
+        GlobalUndoStore.saveRedoStack(alarmScheduler.appContext, currentUserId, emptyList())
+    }
+
+    private fun applyTypographyLocally(theme: AppTypographyTheme) {
+        _typographyThemeState.value = theme
+        ThemePreferenceCache.saveTypographyTheme(alarmScheduler.appContext, theme)
+    }
+
+    fun setTypographyTheme(theme: AppTypographyTheme) {
+        val prev = _typographyThemeState.value
+        if (prev == theme) return
+        applyTypographyLocally(theme)
+        recordGlobalUndo(
+            GlobalUndoEntry(
+                domain = UndoDomain.THEME,
+                title = "Font Theme: ${theme.displayName}",
+                detail = "${prev.displayName} -> ${theme.displayName}",
+                beforePrefs = PreferencesSnapshotRecord(typographyThemeId = prev.id),
+                afterPrefs = PreferencesSnapshotRecord(typographyThemeId = theme.id)
+            )
+        )
+        postNotice("Typography switched to ${theme.displayName}")
+    }
+
+    fun applyAiThemeBundle(bundle: AiGeneratedThemeBundle) {
+        val currentPrefs = preferencesState.value
+        val prevTypo = _typographyThemeState.value
+        val hexMap = bundle.palette.toSectionHexMap()
+        val hasPaletteColors = listOf(
+            bundle.palette.college,
+            bundle.palette.vacation,
+            bundle.palette.addItem,
+            bundle.palette.alarms,
+            bundle.palette.timers,
+            bundle.palette.ai,
+            bundle.palette.tags,
+            bundle.palette.settings
+        ).any { it.isNotBlank() }
+
+        val updates = mutableMapOf<String, Any>(
+            "darkTheme" to bundle.darkModeRecommended
+        )
+        if (hasPaletteColors) {
+            updates["collegeColorName"] = NamedColorPalette.resolve(hexMap["college"].orEmpty()).canonicalName
+            updates["vacationColorName"] = NamedColorPalette.resolve(hexMap["vacation"].orEmpty()).canonicalName
+            updates["addItemColorName"] = NamedColorPalette.resolve(hexMap["addItem"].orEmpty()).canonicalName
+            updates["alarmsColorName"] = NamedColorPalette.resolve(hexMap["alarms"].orEmpty()).canonicalName
+            updates["timersColorName"] = NamedColorPalette.resolve(hexMap["timers"].orEmpty()).canonicalName
+            updates["aiColorName"] = NamedColorPalette.resolve(hexMap["ai"].orEmpty()).canonicalName
+            updates["tagsColorName"] = NamedColorPalette.resolve(hexMap["tags"].orEmpty()).canonicalName
+            updates["settingsColorName"] = NamedColorPalette.resolve(hexMap["settings"].orEmpty()).canonicalName
+        }
+
+        val beforePrefs = PreferencesSnapshotRecord(
+            collegeColorName = if (hasPaletteColors) currentPrefs.collegeColorName else null,
+            vacationColorName = if (hasPaletteColors) currentPrefs.vacationColorName else null,
+            addItemColorName = if (hasPaletteColors) currentPrefs.addItemColorName else null,
+            alarmsColorName = if (hasPaletteColors) currentPrefs.alarmsColorName else null,
+            timersColorName = if (hasPaletteColors) currentPrefs.timersColorName else null,
+            aiColorName = if (hasPaletteColors) currentPrefs.aiColorName else null,
+            tagsColorName = if (hasPaletteColors) currentPrefs.tagsColorName else null,
+            settingsColorName = if (hasPaletteColors) currentPrefs.settingsColorName else null,
+            darkTheme = currentPrefs.darkTheme,
+            typographyThemeId = prevTypo.id
+        )
+        val afterPrefs = PreferencesSnapshotRecord(
+            collegeColorName = updates["collegeColorName"] as? String,
+            vacationColorName = updates["vacationColorName"] as? String,
+            addItemColorName = updates["addItemColorName"] as? String,
+            alarmsColorName = updates["alarmsColorName"] as? String,
+            timersColorName = updates["timersColorName"] as? String,
+            aiColorName = updates["aiColorName"] as? String,
+            tagsColorName = updates["tagsColorName"] as? String,
+            settingsColorName = updates["settingsColorName"] as? String,
+            darkTheme = bundle.darkModeRecommended,
+            typographyThemeId = bundle.typographyTheme.id
+        )
+
+        applyTypographyLocally(bundle.typographyTheme)
+        ThemePreferenceCache.saveDarkTheme(alarmScheduler.appContext, bundle.darkModeRecommended)
+        viewModelScope.launch {
+            repository.updatePreferencesFields(updates)
+                .onSuccess {
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.THEME,
+                            title = "AI Theme: ${bundle.themeName}",
+                            detail = "${bundle.typographyTheme.displayName} • ${if (bundle.darkModeRecommended) "Dark" else "Light"}",
+                            beforePrefs = beforePrefs,
+                            afterPrefs = afterPrefs
+                        )
+                    )
+                    postNotice("Applied \"${bundle.themeName}\" (${bundle.typographyTheme.displayName})")
+                }
+                .onFailure {
+                    postNotice("Applied typography; could not sync section colors")
+                }
+        }
+    }
+
+    fun undoLatestGlobalChange() {
+        val (target, remainingUndo) = GlobalUndoPlanner.popLatest(_globalUndoStack.value)
+        if (target == null) {
+            postNotice("Nothing left to undo")
+            return
+        }
+        viewModelScope.launch {
+            isApplyingUndoRedo = true
+            try {
+                val res = executeSingleUndoEntry(target)
+                _globalUndoStack.value = remainingUndo
+                val nextRedo = GlobalUndoPlanner.pushEntry(_globalRedoStack.value, res.revertedEntryForRedo)
+                _globalRedoStack.value = nextRedo
+                GlobalUndoStore.saveUndoStack(alarmScheduler.appContext, currentUserId, remainingUndo)
+                GlobalUndoStore.saveRedoStack(alarmScheduler.appContext, currentUserId, nextRedo)
+                lastStaleTimerSweepSignature = null
+                syncScheduledTimersWithClock()
+                refreshStatusNotifications()
+                postNotice("Undid: ${target.title}")
+            } finally {
+                isApplyingUndoRedo = false
+            }
+        }
+    }
+
+    fun undoSpecificGlobalChange(entryId: String) {
+        val (target, remainingUndo) = GlobalUndoPlanner.removeSpecific(_globalUndoStack.value, entryId)
+        if (target == null) {
+            postNotice("Selected change is no longer in undo history")
+            return
+        }
+        viewModelScope.launch {
+            isApplyingUndoRedo = true
+            try {
+                val res = executeSingleUndoEntry(target)
+                _globalUndoStack.value = remainingUndo
+                val nextRedo = GlobalUndoPlanner.pushEntry(_globalRedoStack.value, res.revertedEntryForRedo)
+                _globalRedoStack.value = nextRedo
+                GlobalUndoStore.saveUndoStack(alarmScheduler.appContext, currentUserId, remainingUndo)
+                GlobalUndoStore.saveRedoStack(alarmScheduler.appContext, currentUserId, nextRedo)
+                lastStaleTimerSweepSignature = null
+                syncScheduledTimersWithClock()
+                refreshStatusNotifications()
+                postNotice("Undid: ${target.title}")
+            } finally {
+                isApplyingUndoRedo = false
+            }
+        }
+    }
+
+    fun undoEverything() {
+        val entriesToUndo = GlobalUndoPlanner.popAllForRollback(_globalUndoStack.value)
+        if (entriesToUndo.isEmpty()) {
+            postNotice("Nothing to undo")
+            return
+        }
+        viewModelScope.launch {
+            isApplyingUndoRedo = true
+            try {
+                var nextRedo = _globalRedoStack.value
+                var count = 0
+                entriesToUndo.forEach { target ->
+                    val res = executeSingleUndoEntry(target)
+                    nextRedo = GlobalUndoPlanner.pushEntry(nextRedo, res.revertedEntryForRedo)
+                    count++
+                }
+                _globalUndoStack.value = emptyList()
+                _globalRedoStack.value = nextRedo
+                GlobalUndoStore.saveUndoStack(alarmScheduler.appContext, currentUserId, emptyList())
+                GlobalUndoStore.saveRedoStack(alarmScheduler.appContext, currentUserId, nextRedo)
+                lastStaleTimerSweepSignature = null
+                syncScheduledTimersWithClock()
+                refreshStatusNotifications()
+                postNotice("Undid all $count recent change(s)")
+            } finally {
+                isApplyingUndoRedo = false
+            }
+        }
+    }
+
+    fun redoLatestGlobalChange() {
+        val (target, remainingRedo) = GlobalUndoPlanner.popLatest(_globalRedoStack.value)
+        if (target == null) {
+            postNotice("Nothing to redo")
+            return
+        }
+        viewModelScope.launch {
+            isApplyingUndoRedo = true
+            try {
+                val res = executeSingleUndoEntry(target)
+                _globalRedoStack.value = remainingRedo
+                val nextUndo = GlobalUndoPlanner.pushEntry(_globalUndoStack.value, res.revertedEntryForRedo)
+                _globalUndoStack.value = nextUndo
+                GlobalUndoStore.saveRedoStack(alarmScheduler.appContext, currentUserId, remainingRedo)
+                GlobalUndoStore.saveUndoStack(alarmScheduler.appContext, currentUserId, nextUndo)
+                lastStaleTimerSweepSignature = null
+                syncScheduledTimersWithClock()
+                refreshStatusNotifications()
+                postNotice("Redid: ${target.title}")
+            } finally {
+                isApplyingUndoRedo = false
+            }
+        }
+    }
+
+    fun clearGlobalUndoHistory() {
+        _globalUndoStack.value = emptyList()
+        _globalRedoStack.value = emptyList()
+        GlobalUndoStore.saveUndoStack(alarmScheduler.appContext, currentUserId, emptyList())
+        GlobalUndoStore.saveRedoStack(alarmScheduler.appContext, currentUserId, emptyList())
+        postNotice("Cleared global undo & redo history")
+    }
+
+    private suspend fun executeSingleUndoEntry(entry: GlobalUndoEntry): GlobalUndoExecutor.ExecutionResult {
+        return GlobalUndoExecutor.executeRollback(
+            entry = entry,
+            repository = repository,
+            alarmScheduler = alarmScheduler,
+            currentSchedules = currentSchedules(),
+            currentAlarms = currentAlarms(),
+            currentTimers = currentTimers(),
+            currentTags = currentCustomTags(),
+            onClearScheduleTimers = { scheduleIds ->
+                val stale = _activeTimers.value.filter { it.scheduleId in scheduleIds }
+                if (stale.isNotEmpty()) {
+                    stopAndCancelTimerRuns(stale)
+                    _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId in scheduleIds }
+                }
+            },
+            onClearTimerRuns = { timerIds ->
+                val stale = _activeTimers.value.filter { it.timerId in timerIds }
+                if (stale.isNotEmpty()) {
+                    stopAndCancelTimerRuns(stale)
+                    _activeTimers.value = _activeTimers.value.filterNot { it.timerId in timerIds }
+                }
+            },
+            onScheduleAlarm = { alarm -> scheduleAlarmIfAllowed(alarm) },
+            onApplyTypographyTheme = { typo -> applyTypographyLocally(typo) }
+        )
     }
 
     private fun recordScheduleHistory(
@@ -853,7 +1176,7 @@ class ChronoViewModel(
             listOf(
                 it.id, it.title, it.notes, it.tagId, it.timeMinutes,
                 it.durationMinutes, it.enabled, it.autoAlarm, it.autoTimer,
-                it.sortOrder, it.completedDate, it.permanent
+                it.sortOrder, it.completedDate, it.permanent, it.repeatDays
             )
         }.hashCode()
         result = 31 * result + tags.map { listOf(it.id, it.name, it.colorName) }.hashCode()
@@ -944,6 +1267,8 @@ class ChronoViewModel(
             val result = repository.addScheduleItem(draft, nextOrder)
             result.onSuccess { newId ->
                 val prefs = preferencesState.value
+                var createdAutoAlarm: AlarmSnapshotRecord? = null
+                var createdAutoTimer: TimerSnapshotRecord? = null
                 if (draft.enabled && prefs.autoAlarmEnabled && draft.autoAlarm) {
                     val triggerMin = (draft.timeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
                     repository.addAlarm(
@@ -954,24 +1279,50 @@ class ChronoViewModel(
                         scheduleId = newId,
                         tagId = draft.tagId,
                         repeatDaily = draft.permanent || draft.tempDurationHours >= 24L
-                    ).onSuccess { scheduleAlarmIfAllowed(it) }
+                    ).onSuccess { alarm ->
+                        scheduleAlarmIfAllowed(alarm)
+                        createdAutoAlarm = AlarmSnapshotRecord.fromAlarmItem(alarm)
+                    }
                 }
                 if (draft.enabled && prefs.autoTimerEnabled && draft.autoTimer) {
+                    val groupLabel = BuiltInTags.displayName(draft.tagId, currentCustomTags())
+                    val seconds = (draft.durationMinutes * 60L).coerceIn(1L, 86400L)
                     repository.addTimer(
                         label = draft.title,
-                        durationSeconds = (draft.durationMinutes * 60L).coerceIn(1L, 86400L),
+                        durationSeconds = seconds,
                         selectedForBatch = true,
                         fromSchedule = true,
                         scheduleId = newId,
-                        groupName = BuiltInTags.displayName(draft.tagId, currentCustomTags())
-                    )
+                        groupName = groupLabel
+                    ).onSuccess { timerId ->
+                        createdAutoTimer = TimerSnapshotRecord(
+                            id = timerId,
+                            label = draft.title,
+                            durationSeconds = seconds,
+                            selectedForBatch = true,
+                            fromSchedule = true,
+                            scheduleId = newId,
+                            groupName = groupLabel
+                        )
+                    }
                 }
+                val createdSnap = ScheduleSnapshotRecord.fromDraft(draft, id = newId)
                 recordScheduleHistory(
                     changeType = ScheduleChangeType.ADDED,
                     summary = "Added \"${draft.title}\" at ${formatTime12h(draft.timeMinutes)}",
                     affectedTagId = draft.tagId,
                     beforeSnapshots = emptyList(),
-                    afterSnapshots = listOf(ScheduleSnapshotRecord.fromDraft(draft, id = newId))
+                    afterSnapshots = listOf(createdSnap)
+                )
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.SCHEDULES,
+                        title = "Added Schedule: ${draft.title}",
+                        detail = "${formatTime12h(draft.timeMinutes)} • ${draft.durationMinutes}m",
+                        afterSchedules = listOf(createdSnap),
+                        afterAlarms = listOfNotNull(createdAutoAlarm),
+                        afterTimers = listOfNotNull(createdAutoTimer)
+                    )
                 )
                 val suffix = if (draft.permanent) "" else " (${draft.tempDurationHours}h temporary)"
                 postNotice("Added \"${draft.title}\"$suffix")
@@ -987,12 +1338,21 @@ class ChronoViewModel(
             repository.addScheduleItemsBulk(drafts, nextOrder)
                 .onSuccess { count ->
                     if (drafts.isNotEmpty()) {
+                        val afterSnaps = drafts.map { ScheduleSnapshotRecord.fromDraft(it) }
                         recordScheduleHistory(
                             changeType = ScheduleChangeType.BULK_ADDED,
                             summary = "Multi-added $count schedule item(s)",
                             affectedTagId = drafts.first().tagId,
                             beforeSnapshots = emptyList(),
-                            afterSnapshots = drafts.map { ScheduleSnapshotRecord.fromDraft(it) }
+                            afterSnapshots = afterSnaps
+                        )
+                        recordGlobalUndo(
+                            GlobalUndoEntry(
+                                domain = UndoDomain.SCHEDULES,
+                                title = "Multi-added $count Schedule(s)",
+                                detail = drafts.take(2).joinToString(", ") { it.title },
+                                afterSchedules = afterSnaps
+                            )
                         )
                     }
                     postNotice("Added $count schedule items")
@@ -1012,9 +1372,11 @@ class ChronoViewModel(
         autoAlarm: Boolean,
         autoTimer: Boolean,
         permanent: Boolean = true,
-        tempDurationHours: Long = 24L
+        tempDurationHours: Long = 24L,
+        repeatDays: List<Int>? = null
     ) {
         val beforeItem = currentSchedules().firstOrNull { it.id == scheduleId }
+        val normalizedDays = repeatDays?.let { com.example.data.normalizeRepeatDays(it) }
         viewModelScope.launch {
             repository.updateScheduleItem(
                 scheduleId = scheduleId,
@@ -1027,9 +1389,11 @@ class ChronoViewModel(
                 autoAlarm = autoAlarm,
                 autoTimer = autoTimer,
                 permanent = permanent,
-                tempDurationHours = tempDurationHours
+                tempDurationHours = tempDurationHours,
+                repeatDays = normalizedDays
             ).onSuccess {
                 if (beforeItem != null) {
+                    val beforeRecord = ScheduleSnapshotRecord.fromScheduleItem(beforeItem)
                     val afterRecord = ScheduleSnapshotRecord(
                         id = scheduleId,
                         title = title,
@@ -1042,14 +1406,24 @@ class ChronoViewModel(
                         autoTimer = autoTimer,
                         completedDate = beforeItem.completedDate,
                         permanent = permanent,
-                        durationHours = if (permanent) 0L else tempDurationHours
+                        durationHours = if (permanent) 0L else tempDurationHours,
+                        repeatDays = normalizedDays ?: beforeItem.repeatDays
                     )
                     recordScheduleHistory(
                         changeType = ScheduleChangeType.EDITED,
                         summary = "Edited \"$title\" (${formatTime12h(timeMinutes)})",
                         affectedTagId = tagId,
-                        beforeSnapshots = listOf(ScheduleSnapshotRecord.fromScheduleItem(beforeItem)),
+                        beforeSnapshots = listOf(beforeRecord),
                         afterSnapshots = listOf(afterRecord)
+                    )
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.SCHEDULES,
+                            title = "Edited Schedule: $title",
+                            detail = "${formatTime12h(beforeItem.timeMinutes)} -> ${formatTime12h(timeMinutes)}",
+                            beforeSchedules = listOf(beforeRecord),
+                            afterSchedules = listOf(afterRecord)
+                        )
                     )
                 }
                 postNotice("Updated \"$title\"")
@@ -1064,12 +1438,23 @@ class ChronoViewModel(
                 scheduleId = item.id,
                 enabled = nextEnabled
             ).onSuccess {
+                val beforeSnap = ScheduleSnapshotRecord.fromScheduleItem(item)
+                val afterSnap = ScheduleSnapshotRecord.fromScheduleItem(item.copy(enabled = nextEnabled))
                 recordScheduleHistory(
                     changeType = ScheduleChangeType.TOGGLED,
                     summary = "${if (nextEnabled) "Enabled" else "Paused"} \"${item.title}\"",
                     affectedTagId = item.tagId,
-                    beforeSnapshots = listOf(ScheduleSnapshotRecord.fromScheduleItem(item)),
-                    afterSnapshots = listOf(ScheduleSnapshotRecord.fromScheduleItem(item.copy(enabled = nextEnabled)))
+                    beforeSnapshots = listOf(beforeSnap),
+                    afterSnapshots = listOf(afterSnap)
+                )
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.SCHEDULES,
+                        title = "${if (nextEnabled) "Enabled" else "Paused"} ${item.title}",
+                        detail = formatTime12h(item.timeMinutes),
+                        beforeSchedules = listOf(beforeSnap),
+                        afterSchedules = listOf(afterSnap)
+                    )
                 )
             }.onFailure { postNotice("Failed to toggle schedule item") }
         }
@@ -1091,7 +1476,17 @@ class ChronoViewModel(
             repository.updateScheduleItem(
                 scheduleId = item.id,
                 completedDate = nextCompletedDate
-            ).onFailure { postNotice("Failed to update completion status") }
+            ).onSuccess {
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.SCHEDULES,
+                        title = if (nextCompletedDate.isNotBlank()) "Marked Done: ${item.title}" else "Unmarked Done: ${item.title}",
+                        detail = formatTime12h(item.timeMinutes),
+                        beforeSchedules = listOf(ScheduleSnapshotRecord.fromScheduleItem(item)),
+                        afterSchedules = listOf(ScheduleSnapshotRecord.fromScheduleItem(item.copy(completedDate = nextCompletedDate)))
+                    )
+                )
+            }.onFailure { postNotice("Failed to update completion status") }
         }
     }
 
@@ -1116,6 +1511,7 @@ class ChronoViewModel(
     }
 
     fun deleteScheduleItem(item: ScheduleItem) {
+        val beforeSnap = ScheduleSnapshotRecord.fromScheduleItem(item)
         viewModelScope.launch {
             repository.deleteScheduleItem(item.id)
                 .onSuccess {
@@ -1123,8 +1519,16 @@ class ChronoViewModel(
                         changeType = ScheduleChangeType.DELETED,
                         summary = "Deleted \"${item.title}\"",
                         affectedTagId = item.tagId,
-                        beforeSnapshots = listOf(ScheduleSnapshotRecord.fromScheduleItem(item)),
+                        beforeSnapshots = listOf(beforeSnap),
                         afterSnapshots = emptyList()
+                    )
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.SCHEDULES,
+                            title = "Deleted Schedule: ${item.title}",
+                            detail = formatTime12h(item.timeMinutes),
+                            beforeSchedules = listOf(beforeSnap)
+                        )
                     )
                     postNotice("Deleted \"${item.title}\"")
                 }
@@ -1140,6 +1544,7 @@ class ChronoViewModel(
             stopAndCancelTimerRuns(matchingActive)
             _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId in ids }
         }
+        val beforeSnaps = items.map(ScheduleSnapshotRecord::fromScheduleItem)
         viewModelScope.launch {
             repository.deleteAllSchedulesInTag(items)
                 .onSuccess { count ->
@@ -1147,8 +1552,16 @@ class ChronoViewModel(
                         changeType = ScheduleChangeType.DELETED,
                         summary = "Deleted $count selected schedule item(s)",
                         affectedTagId = items.first().tagId,
-                        beforeSnapshots = items.map(ScheduleSnapshotRecord::fromScheduleItem),
+                        beforeSnapshots = beforeSnaps,
                         afterSnapshots = emptyList()
+                    )
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.SCHEDULES,
+                            title = "Deleted $count Selected Schedule(s)",
+                            detail = items.take(2).joinToString(", ") { it.title },
+                            beforeSchedules = beforeSnaps
+                        )
                     )
                     postNotice("Deleted $count selected schedule item(s)")
                 }
@@ -1168,6 +1581,7 @@ class ChronoViewModel(
             stopAndCancelTimerRuns(matchingActive)
             _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId in ids }
         }
+        val beforeSnaps = items.map(ScheduleSnapshotRecord::fromScheduleItem)
         viewModelScope.launch {
             repository.deleteAllSchedulesInTag(items)
                 .onSuccess { count ->
@@ -1175,8 +1589,16 @@ class ChronoViewModel(
                         changeType = ScheduleChangeType.DELETED,
                         summary = "Cleared all $count item(s) in $tagName",
                         affectedTagId = tagId,
-                        beforeSnapshots = items.map(ScheduleSnapshotRecord::fromScheduleItem),
+                        beforeSnapshots = beforeSnaps,
                         afterSnapshots = emptyList()
+                    )
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.SCHEDULES,
+                            title = "Cleared $tagName ($count item(s))",
+                            detail = "All items deleted from $tagName",
+                            beforeSchedules = beforeSnaps
+                        )
                     )
                     postNotice("Deleted all $count items from $tagName")
                 }
@@ -1195,6 +1617,7 @@ class ChronoViewModel(
             stopAndCancelTimerRuns(matchingActive)
             _activeTimers.value = _activeTimers.value.filterNot { it.scheduleId.isNotBlank() }
         }
+        val beforeSnaps = items.map(ScheduleSnapshotRecord::fromScheduleItem)
         viewModelScope.launch {
             repository.deleteAllSchedulesInTag(items)
                 .onSuccess { count ->
@@ -1202,8 +1625,16 @@ class ChronoViewModel(
                         changeType = ScheduleChangeType.DELETED,
                         summary = "Cleared all $count schedule(s) across all sections",
                         affectedTagId = items.first().tagId,
-                        beforeSnapshots = items.map(ScheduleSnapshotRecord::fromScheduleItem),
+                        beforeSnapshots = beforeSnaps,
                         afterSnapshots = emptyList()
+                    )
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.SCHEDULES,
+                            title = "Cleared All $count Schedules",
+                            detail = "Deleted all schedules across every section",
+                            beforeSchedules = beforeSnaps
+                        )
                     )
                     postNotice("Deleted all $count schedules across all tags")
                 }
@@ -1224,9 +1655,11 @@ class ChronoViewModel(
             val alarmsBySchedule = currentAlarms().groupBy { it.scheduleId }
             val timersBySchedule = currentTimers().groupBy { it.scheduleId }
             var affectedCount = 0
+            val beforeUndoSnaps = mutableListOf<ScheduleSnapshotRecord>()
             val restoredSnapshots = mutableListOf<ScheduleSnapshotRecord>()
 
             plan.itemsToUpdate.forEach { snap ->
+                currentById[snap.id]?.let { beforeUndoSnaps.add(ScheduleSnapshotRecord.fromScheduleItem(it)) }
                 val res = repository.updateScheduleItem(
                     scheduleId = snap.id,
                     title = snap.title,
@@ -1239,7 +1672,8 @@ class ChronoViewModel(
                     autoTimer = snap.autoTimer,
                     completedDate = snap.completedDate,
                     permanent = snap.permanent,
-                    tempDurationHours = if (snap.durationHours > 0L) snap.durationHours else 24L
+                    tempDurationHours = if (snap.durationHours > 0L) snap.durationHours else 24L,
+                    repeatDays = snap.repeatDays
                 )
                 if (res.isSuccess) {
                     affectedCount++
@@ -1270,6 +1704,7 @@ class ChronoViewModel(
             }
 
             plan.addedIdsToDelete.forEach { addedId ->
+                currentById[addedId]?.let { beforeUndoSnaps.add(ScheduleSnapshotRecord.fromScheduleItem(it)) }
                 val res = repository.deleteScheduleItem(addedId)
                 if (res.isSuccess) {
                     affectedCount++
@@ -1277,14 +1712,26 @@ class ChronoViewModel(
             }
 
             if (affectedCount > 0) {
+                val beforeFallback = beforeUndoSnaps.ifEmpty {
+                    entry.afterSnapshots.ifEmpty {
+                        plan.addedIdsToDelete.mapNotNull { id -> currentById[id]?.let(ScheduleSnapshotRecord::fromScheduleItem) }
+                    }
+                }
                 recordScheduleHistory(
                     changeType = ScheduleChangeType.RESTORED,
                     summary = "Restored snapshot: ${entry.summary}",
                     affectedTagId = entry.affectedTagId,
-                    beforeSnapshots = entry.afterSnapshots.ifEmpty {
-                        plan.addedIdsToDelete.mapNotNull { id -> currentById[id]?.let(ScheduleSnapshotRecord::fromScheduleItem) }
-                    },
+                    beforeSnapshots = beforeFallback,
                     afterSnapshots = restoredSnapshots
+                )
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.SCHEDULES,
+                        title = "Restored History Snapshot",
+                        detail = entry.summary,
+                        beforeSchedules = beforeFallback,
+                        afterSchedules = restoredSnapshots
+                    )
                 )
                 lastStaleTimerSweepSignature = null
                 syncScheduledTimersWithClock()
@@ -1319,7 +1766,24 @@ class ChronoViewModel(
                 permanent = permanent,
                 durationHours = durationHours,
                 sortOrder = nextOrder
-            ).onSuccess {
+            ).onSuccess { newId ->
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.TAGS,
+                        title = "Created Tag: $name",
+                        detail = resolved.canonicalName,
+                        afterTags = listOf(
+                            TagSnapshotRecord(
+                                id = newId,
+                                name = name,
+                                colorName = resolved.canonicalName,
+                                permanent = permanent,
+                                durationHours = durationHours,
+                                sortOrder = nextOrder
+                            )
+                        )
+                    )
+                )
                 val modeText = if (permanent) "Permanent" else "${durationHours}h temporary"
                 postNotice("Created $modeText tag \"$name\"")
             }.onFailure {
@@ -1329,9 +1793,20 @@ class ChronoViewModel(
     }
 
     fun deleteCustomTag(tag: CustomTag) {
+        val beforeTag = TagSnapshotRecord.fromCustomTag(tag)
         viewModelScope.launch {
             repository.deleteCustomTag(tag.id)
-                .onSuccess { postNotice("Removed tag \"${tag.name}\"") }
+                .onSuccess {
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.TAGS,
+                            title = "Deleted Tag: ${tag.name}",
+                            detail = tag.colorName,
+                            beforeTags = listOf(beforeTag)
+                        )
+                    )
+                    postNotice("Removed tag \"${tag.name}\"")
+                }
                 .onFailure { postNotice("Failed to delete tag") }
         }
     }
@@ -1389,6 +1864,23 @@ class ChronoViewModel(
                 durationHours = 0L,
                 sortOrder = nextOrder
             ).onSuccess { newTagId ->
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.TAGS,
+                        title = "Created Tag: $cleanName",
+                        detail = resolved.canonicalName,
+                        afterTags = listOf(
+                            TagSnapshotRecord(
+                                id = newTagId,
+                                name = cleanName,
+                                colorName = resolved.canonicalName,
+                                permanent = true,
+                                durationHours = 0L,
+                                sortOrder = nextOrder
+                            )
+                        )
+                    )
+                )
                 onCreated(newTagId)
                 postNotice("Created & applied custom tag \"$cleanName\"")
             }.onFailure {
@@ -1413,6 +1905,14 @@ class ChronoViewModel(
                 repeatDaily = true
             ).onSuccess { alarm ->
                 scheduleAlarmIfAllowed(alarm)
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.ALARMS,
+                        title = "Added Alarm: ${alarm.label}",
+                        detail = formatTime12h(alarm.timeMinutes),
+                        afterAlarms = listOf(AlarmSnapshotRecord.fromAlarmItem(alarm))
+                    )
+                )
                 postNotice("Alarm set for ${formatTime12h(alarm.timeMinutes)} (${alarm.label})")
             }.onFailure {
                 postNotice("Failed to create alarm")
@@ -1432,6 +1932,14 @@ class ChronoViewModel(
                 repeatDaily = repeatDaily
             ).onSuccess { alarm ->
                 alarmScheduler.scheduleAlarm(alarm)
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.ALARMS,
+                        title = "Added Alarm: ${alarm.label}",
+                        detail = formatTime12h(alarm.timeMinutes),
+                        afterAlarms = listOf(AlarmSnapshotRecord.fromAlarmItem(alarm))
+                    )
+                )
                 postNotice("Alarm armed for ${formatTime12h(alarm.timeMinutes)}")
             }.onFailure {
                 postNotice("Failed to add alarm")
@@ -1449,24 +1957,55 @@ class ChronoViewModel(
                     } else {
                         alarmScheduler.cancelAlarm(alarm.id)
                     }
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.ALARMS,
+                            title = "${if (nextEnabled) "Enabled" else "Paused"} Alarm: ${alarm.label}",
+                            detail = formatTime12h(alarm.timeMinutes),
+                            beforeAlarms = listOf(AlarmSnapshotRecord.fromAlarmItem(alarm)),
+                            afterAlarms = listOf(AlarmSnapshotRecord.fromAlarmItem(alarm.copy(enabled = nextEnabled)))
+                        )
+                    )
                 }
         }
     }
 
     fun deleteAlarm(alarm: AlarmItem) {
+        val beforeSnap = AlarmSnapshotRecord.fromAlarmItem(alarm)
         viewModelScope.launch {
             alarmScheduler.cancelAlarm(alarm.id)
             repository.deleteAlarm(alarm.id)
-                .onSuccess { postNotice("Deleted alarm \"${alarm.label}\"") }
+                .onSuccess {
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.ALARMS,
+                            title = "Deleted Alarm: ${alarm.label}",
+                            detail = formatTime12h(alarm.timeMinutes),
+                            beforeAlarms = listOf(beforeSnap)
+                        )
+                    )
+                    postNotice("Deleted alarm \"${alarm.label}\"")
+                }
         }
     }
 
     fun deleteSelectedAlarms(alarms: List<AlarmItem>) {
         if (alarms.isEmpty()) return
+        val beforeSnaps = alarms.map(AlarmSnapshotRecord::fromAlarmItem)
         viewModelScope.launch {
             alarms.forEach { alarmScheduler.cancelAlarm(it.id) }
             repository.deleteAllAlarms(alarms)
-                .onSuccess { count -> postNotice("Deleted $count selected alarm(s)") }
+                .onSuccess { count ->
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.ALARMS,
+                            title = "Deleted $count Selected Alarm(s)",
+                            detail = alarms.take(2).joinToString(", ") { it.label },
+                            beforeAlarms = beforeSnaps
+                        )
+                    )
+                    postNotice("Deleted $count selected alarm(s)")
+                }
                 .onFailure { postNotice("Failed to delete selected alarms") }
         }
     }
@@ -1474,10 +2013,21 @@ class ChronoViewModel(
     fun deleteAllAlarms() {
         val list = currentAlarms()
         if (list.isEmpty()) return
+        val beforeSnaps = list.map(AlarmSnapshotRecord::fromAlarmItem)
         viewModelScope.launch {
             list.forEach { alarmScheduler.cancelAlarm(it.id) }
             repository.deleteAllAlarms(list)
-                .onSuccess { postNotice("Cleared all $it alarms") }
+                .onSuccess {
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.ALARMS,
+                            title = "Cleared All $it Alarm(s)",
+                            detail = "Removed all active and paused alarms",
+                            beforeAlarms = beforeSnaps
+                        )
+                    )
+                    postNotice("Cleared all $it alarms")
+                }
         }
     }
 
@@ -1500,7 +2050,7 @@ class ChronoViewModel(
                 )
                 return@launch
             }
-            var createdCount = 0
+            val createdAlarms = mutableListOf<AlarmSnapshotRecord>()
             candidates.forEach { item ->
                 val triggerMin = (item.timeMinutes - prefs.autoAlarmLeadMinutes).coerceIn(0L, 1439L)
                 val res = repository.addAlarm(
@@ -1514,11 +2064,21 @@ class ChronoViewModel(
                 )
                 res.onSuccess { alarm ->
                     scheduleAlarmIfAllowed(alarm)
-                    createdCount++
+                    createdAlarms.add(AlarmSnapshotRecord.fromAlarmItem(alarm))
                 }
             }
+            if (createdAlarms.isNotEmpty()) {
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.ALARMS,
+                        title = "Auto-Set ${createdAlarms.size} Alarm(s)",
+                        detail = scopeLabel ?: "All schedules (${prefs.autoAlarmLeadMinutes}m lead)",
+                        afterAlarms = createdAlarms
+                    )
+                )
+            }
             val tagSuffix = if (scopeLabel != null) " for $scopeLabel" else ""
-            postNotice("Auto-set $createdCount schedule alarms$tagSuffix (${prefs.autoAlarmLeadMinutes}m lead)")
+            postNotice("Auto-set ${createdAlarms.size} schedule alarms$tagSuffix (${prefs.autoAlarmLeadMinutes}m lead)")
         }
     }
 
@@ -1872,15 +2432,22 @@ class ChronoViewModel(
                 scheduleId = item.id,
                 groupName = groupLabel
             ).onSuccess { newId ->
-                startSingleTimer(
-                    TimerItem(
-                        id = newId,
-                        label = item.title,
-                        durationSeconds = seconds,
-                        selectedForBatch = true,
-                        fromSchedule = true,
-                        scheduleId = item.id,
-                        groupName = groupLabel
+                val createdTimer = TimerItem(
+                    id = newId,
+                    label = item.title,
+                    durationSeconds = seconds,
+                    selectedForBatch = true,
+                    fromSchedule = true,
+                    scheduleId = item.id,
+                    groupName = groupLabel
+                )
+                startSingleTimer(createdTimer)
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.TIMERS,
+                        title = "Added Timer: ${item.title}",
+                        detail = "${formatDurationCompact(seconds)} ($groupLabel)",
+                        afterTimers = listOf(TimerSnapshotRecord.fromTimerItem(createdTimer))
                     )
                 )
                 postNotice("Started ${formatDurationCompact(seconds)} timer for ${item.title}")
@@ -1904,7 +2471,25 @@ class ChronoViewModel(
                 fromSchedule = false,
                 scheduleId = "",
                 groupName = groupName
-            ).onSuccess {
+            ).onSuccess { newId ->
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.TIMERS,
+                        title = "Added Timer: $label",
+                        detail = formatDurationCompact(durationSeconds),
+                        afterTimers = listOf(
+                            TimerSnapshotRecord(
+                                id = newId,
+                                label = label,
+                                durationSeconds = durationSeconds,
+                                selectedForBatch = selectedForBatch,
+                                fromSchedule = false,
+                                scheduleId = "",
+                                groupName = groupName
+                            )
+                        )
+                    )
+                )
                 postNotice("Saved timer \"$label\" (${formatDurationCompact(durationSeconds)})")
             }.onFailure {
                 postNotice("Failed to add timer")
@@ -1913,17 +2498,45 @@ class ChronoViewModel(
     }
 
     fun toggleTimerBatchSelection(timer: TimerItem) {
+        val nextSelected = !timer.selectedForBatch
         viewModelScope.launch {
-            repository.updateTimerSelection(timer.id, !timer.selectedForBatch)
+            repository.updateTimerSelection(timer.id, nextSelected)
+                .onSuccess {
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.TIMERS,
+                            title = "${if (nextSelected) "Selected" else "Deselected"} Timer: ${timer.label}",
+                            detail = formatDurationCompact(timer.durationSeconds),
+                            beforeTimers = listOf(TimerSnapshotRecord.fromTimerItem(timer)),
+                            afterTimers = listOf(TimerSnapshotRecord.fromTimerItem(timer.copy(selectedForBatch = nextSelected)))
+                        )
+                    )
+                }
         }
     }
 
     fun setTimersBatchSelection(timers: List<TimerItem>, selected: Boolean) {
         val toUpdate = timers.filter { it.selectedForBatch != selected }
         if (toUpdate.isEmpty()) return
+        val beforeSnaps = mutableListOf<TimerSnapshotRecord>()
+        val afterSnaps = mutableListOf<TimerSnapshotRecord>()
         viewModelScope.launch {
             toUpdate.forEach { timer ->
-                repository.updateTimerSelection(timer.id, selected)
+                if (repository.updateTimerSelection(timer.id, selected).isSuccess) {
+                    beforeSnaps.add(TimerSnapshotRecord.fromTimerItem(timer))
+                    afterSnaps.add(TimerSnapshotRecord.fromTimerItem(timer.copy(selectedForBatch = selected)))
+                }
+            }
+            if (afterSnaps.isNotEmpty()) {
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.TIMERS,
+                        title = "${if (selected) "Selected" else "Deselected"} ${afterSnaps.size} Timer(s)",
+                        detail = toUpdate.firstOrNull()?.groupName ?: "Batch timers",
+                        beforeTimers = beforeSnaps,
+                        afterTimers = afterSnaps
+                    )
+                )
             }
         }
     }
@@ -1934,9 +2547,20 @@ class ChronoViewModel(
             stopAndCancelTimerRuns(matchingActive)
             _activeTimers.value = _activeTimers.value.filterNot { it.timerId == timer.id }
         }
+        val beforeSnap = TimerSnapshotRecord.fromTimerItem(timer)
         viewModelScope.launch {
             repository.deleteTimer(timer.id)
-                .onSuccess { postNotice("Deleted timer \"${timer.label}\"") }
+                .onSuccess {
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.TIMERS,
+                            title = "Deleted Timer: ${timer.label}",
+                            detail = formatDurationCompact(timer.durationSeconds),
+                            beforeTimers = listOf(beforeSnap)
+                        )
+                    )
+                    postNotice("Deleted timer \"${timer.label}\"")
+                }
         }
     }
 
@@ -1949,14 +2573,22 @@ class ChronoViewModel(
             _activeTimers.value = _activeTimers.value.filterNot { it.timerId in ids }
         }
         viewModelScope.launch {
-            var deleted = 0
+            val deletedSnaps = mutableListOf<TimerSnapshotRecord>()
             timers.forEach { timer ->
                 if (repository.deleteTimer(timer.id).isSuccess) {
-                    deleted++
+                    deletedSnaps.add(TimerSnapshotRecord.fromTimerItem(timer))
                 }
             }
-            if (deleted > 0) {
-                postNotice("Deleted $deleted selected timer(s)")
+            if (deletedSnaps.isNotEmpty()) {
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.TIMERS,
+                        title = "Deleted ${deletedSnaps.size} Selected Timer(s)",
+                        detail = deletedSnaps.take(2).joinToString(", ") { it.label },
+                        beforeTimers = deletedSnaps
+                    )
+                )
+                postNotice("Deleted ${deletedSnaps.size} selected timer(s)")
             } else {
                 postNotice("Failed to delete selected timers")
             }
@@ -1975,14 +2607,22 @@ class ChronoViewModel(
             _activeTimers.value = _activeTimers.value.filterNot { it.timerId in ids }
         }
         viewModelScope.launch {
-            var deleted = 0
+            val deletedSnaps = mutableListOf<TimerSnapshotRecord>()
             timers.forEach { timer ->
                 if (repository.deleteTimer(timer.id).isSuccess) {
-                    deleted++
+                    deletedSnaps.add(TimerSnapshotRecord.fromTimerItem(timer))
                 }
             }
-            if (deleted > 0) {
-                postNotice("Deleted all $deleted timer(s) from $scopeLabel")
+            if (deletedSnaps.isNotEmpty()) {
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.TIMERS,
+                        title = "Cleared $scopeLabel Timers (${deletedSnaps.size})",
+                        detail = "Removed all timers in $scopeLabel",
+                        beforeTimers = deletedSnaps
+                    )
+                )
+                postNotice("Deleted all ${deletedSnaps.size} timer(s) from $scopeLabel")
             } else {
                 postNotice("Failed to delete timers")
             }
@@ -2023,21 +2663,45 @@ class ChronoViewModel(
                 postNotice(msg)
                 return@launch
             }
-            var created = 0
+            val createdTimers = mutableListOf<TimerSnapshotRecord>()
             candidates.forEach { item ->
                 val canonicalItemTag = ScheduledMultiTimerPlanner.canonicalTagId(item.tagId, tags) ?: item.tagId
+                val seconds = (item.durationMinutes * 60L).coerceIn(1L, 86400L)
+                val groupLabel = BuiltInTags.displayName(canonicalItemTag, tags)
                 val res = repository.addTimer(
                     label = item.title,
-                    durationSeconds = (item.durationMinutes * 60L).coerceIn(1L, 86400L),
+                    durationSeconds = seconds,
                     selectedForBatch = true,
                     fromSchedule = true,
                     scheduleId = item.id,
-                    groupName = BuiltInTags.displayName(canonicalItemTag, tags)
+                    groupName = groupLabel
                 )
-                if (res.isSuccess) created++
+                res.onSuccess { newId ->
+                    createdTimers.add(
+                        TimerSnapshotRecord(
+                            id = newId,
+                            label = item.title,
+                            durationSeconds = seconds,
+                            selectedForBatch = true,
+                            fromSchedule = true,
+                            scheduleId = item.id,
+                            groupName = groupLabel
+                        )
+                    )
+                }
+            }
+            if (createdTimers.isNotEmpty()) {
+                recordGlobalUndo(
+                    GlobalUndoEntry(
+                        domain = UndoDomain.TIMERS,
+                        title = "Synced ${createdTimers.size} Schedule Timer(s)",
+                        detail = scopeLabel ?: "All enabled schedule timers",
+                        afterTimers = createdTimers
+                    )
+                )
             }
             val suffix = if (scopeLabel != null) " for $scopeLabel" else ""
-            postNotice("Synced $created schedule timers$suffix in time order")
+            postNotice("Synced ${createdTimers.size} schedule timers$suffix in time order")
         }
     }
 
@@ -2856,6 +3520,8 @@ class ChronoViewModel(
         val trimmed = colorNameInput.trim()
         if (trimmed.isEmpty()) return
         val resolved = NamedColorPalette.resolve(trimmed)
+        val currentPrefs = preferencesState.value
+        val previousColor = currentPrefs.colorNameFor(section)
         val fieldName = when (section) {
             SectionKey.COLLEGE -> "collegeColorName"
             SectionKey.VACATION -> "vacationColorName"
@@ -2866,9 +3532,40 @@ class ChronoViewModel(
             SectionKey.TAGS -> "tagsColorName"
             SectionKey.SETTINGS -> "settingsColorName"
         }
+        val beforePrefs = when (section) {
+            SectionKey.COLLEGE -> PreferencesSnapshotRecord(collegeColorName = previousColor)
+            SectionKey.VACATION -> PreferencesSnapshotRecord(vacationColorName = previousColor)
+            SectionKey.ADD_ITEM -> PreferencesSnapshotRecord(addItemColorName = previousColor)
+            SectionKey.ALARMS -> PreferencesSnapshotRecord(alarmsColorName = previousColor)
+            SectionKey.TIMERS -> PreferencesSnapshotRecord(timersColorName = previousColor)
+            SectionKey.AI -> PreferencesSnapshotRecord(aiColorName = previousColor)
+            SectionKey.TAGS -> PreferencesSnapshotRecord(tagsColorName = previousColor)
+            SectionKey.SETTINGS -> PreferencesSnapshotRecord(settingsColorName = previousColor)
+        }
+        val afterPrefs = when (section) {
+            SectionKey.COLLEGE -> PreferencesSnapshotRecord(collegeColorName = resolved.canonicalName)
+            SectionKey.VACATION -> PreferencesSnapshotRecord(vacationColorName = resolved.canonicalName)
+            SectionKey.ADD_ITEM -> PreferencesSnapshotRecord(addItemColorName = resolved.canonicalName)
+            SectionKey.ALARMS -> PreferencesSnapshotRecord(alarmsColorName = resolved.canonicalName)
+            SectionKey.TIMERS -> PreferencesSnapshotRecord(timersColorName = resolved.canonicalName)
+            SectionKey.AI -> PreferencesSnapshotRecord(aiColorName = resolved.canonicalName)
+            SectionKey.TAGS -> PreferencesSnapshotRecord(tagsColorName = resolved.canonicalName)
+            SectionKey.SETTINGS -> PreferencesSnapshotRecord(settingsColorName = resolved.canonicalName)
+        }
         viewModelScope.launch {
             repository.updatePreferencesFields(mapOf(fieldName to resolved.canonicalName))
                 .onSuccess {
+                    if (previousColor != resolved.canonicalName) {
+                        recordGlobalUndo(
+                            GlobalUndoEntry(
+                                domain = UndoDomain.THEME,
+                                title = "Color ${section.label}: ${resolved.canonicalName}",
+                                detail = "$previousColor -> ${resolved.canonicalName}",
+                                beforePrefs = beforePrefs,
+                                afterPrefs = afterPrefs
+                            )
+                        )
+                    }
                     val matchHint = if (resolved.exactMatch) "" else " (closest match)"
                     postNotice("${section.label} color set to ${resolved.canonicalName}$matchHint")
                 }
@@ -2877,20 +3574,42 @@ class ChronoViewModel(
     }
 
     fun resetAllSectionColors() {
+        val currentPrefs = preferencesState.value
         val defaults = AppPreferences()
+        val beforePrefs = PreferencesSnapshotRecord(
+            collegeColorName = currentPrefs.collegeColorName,
+            vacationColorName = currentPrefs.vacationColorName,
+            addItemColorName = currentPrefs.addItemColorName,
+            alarmsColorName = currentPrefs.alarmsColorName,
+            timersColorName = currentPrefs.timersColorName,
+            aiColorName = currentPrefs.aiColorName,
+            tagsColorName = currentPrefs.tagsColorName,
+            settingsColorName = currentPrefs.settingsColorName
+        )
+        val afterPrefs = PreferencesSnapshotRecord(
+            collegeColorName = defaults.collegeColorName,
+            vacationColorName = defaults.vacationColorName,
+            addItemColorName = defaults.addItemColorName,
+            alarmsColorName = defaults.alarmsColorName,
+            timersColorName = defaults.timersColorName,
+            aiColorName = defaults.aiColorName,
+            tagsColorName = defaults.tagsColorName,
+            settingsColorName = defaults.settingsColorName
+        )
         viewModelScope.launch {
-            repository.updatePreferencesFields(
-                mapOf(
-                    "collegeColorName" to defaults.collegeColorName,
-                    "vacationColorName" to defaults.vacationColorName,
-                    "addItemColorName" to defaults.addItemColorName,
-                    "alarmsColorName" to defaults.alarmsColorName,
-                    "timersColorName" to defaults.timersColorName,
-                    "aiColorName" to defaults.aiColorName,
-                    "tagsColorName" to defaults.tagsColorName,
-                    "settingsColorName" to defaults.settingsColorName
-                )
-            ).onSuccess { postNotice("Reset all section colors to defaults") }
+            repository.updatePreferencesFields(afterPrefs.toPreferenceFieldsMap())
+                .onSuccess {
+                    recordGlobalUndo(
+                        GlobalUndoEntry(
+                            domain = UndoDomain.THEME,
+                            title = "Reset All Section Colors",
+                            detail = "Restored 8 default section accents",
+                            beforePrefs = beforePrefs,
+                            afterPrefs = afterPrefs
+                        )
+                    )
+                    postNotice("Reset all section colors to defaults")
+                }
         }
     }
 
@@ -2902,17 +3621,58 @@ class ChronoViewModel(
         autoSyncEnabled: Boolean? = null,
         darkTheme: Boolean? = null
     ) {
+        val currentPrefs = preferencesState.value
         val updates = mutableMapOf<String, Any>()
+        val normalizedLead = autoAlarmLeadMinutes?.coerceIn(0L, 120L)
         autoAlarmEnabled?.let { updates["autoAlarmEnabled"] = it }
-        autoAlarmLeadMinutes?.let { updates["autoAlarmLeadMinutes"] = it.coerceIn(0L, 120L) }
+        normalizedLead?.let { updates["autoAlarmLeadMinutes"] = it }
         autoTimerEnabled?.let { updates["autoTimerEnabled"] = it }
         earlyAlertEnabled?.let { updates["earlyAlertEnabled"] = it }
         autoSyncEnabled?.let { updates["autoSyncEnabled"] = it }
         darkTheme?.let { updates["darkTheme"] = it }
         if (updates.isEmpty()) return
+
+        val beforePrefs = PreferencesSnapshotRecord(
+            autoAlarmEnabled = autoAlarmEnabled?.let { currentPrefs.autoAlarmEnabled },
+            autoAlarmLeadMinutes = normalizedLead?.let { currentPrefs.autoAlarmLeadMinutes },
+            autoTimerEnabled = autoTimerEnabled?.let { currentPrefs.autoTimerEnabled },
+            earlyAlertEnabled = earlyAlertEnabled?.let { currentPrefs.earlyAlertEnabled },
+            autoSyncEnabled = autoSyncEnabled?.let { currentPrefs.autoSyncEnabled },
+            darkTheme = darkTheme?.let { currentPrefs.darkTheme }
+        )
+        val afterPrefs = PreferencesSnapshotRecord(
+            autoAlarmEnabled = autoAlarmEnabled,
+            autoAlarmLeadMinutes = normalizedLead,
+            autoTimerEnabled = autoTimerEnabled,
+            earlyAlertEnabled = earlyAlertEnabled,
+            autoSyncEnabled = autoSyncEnabled,
+            darkTheme = darkTheme
+        )
+        val changedDomain = if (darkTheme != null && updates.size == 1) UndoDomain.THEME else UndoDomain.SETTINGS
+        val summaryTitle = when {
+            darkTheme != null && updates.size == 1 -> if (darkTheme) "Switched to Dark Theme" else "Switched to Light Theme"
+            normalizedLead != null && updates.size == 1 -> "Alarm Lead Time: ${normalizedLead}m"
+            autoAlarmEnabled != null -> if (autoAlarmEnabled) "Enabled Auto-Alarms" else "Paused Auto-Alarms"
+            autoTimerEnabled != null -> if (autoTimerEnabled) "Enabled Auto-Timers" else "Paused Auto-Timers"
+            earlyAlertEnabled != null -> if (earlyAlertEnabled) "Enabled Gentle Early Alerts" else "Paused Gentle Early Alerts"
+            autoSyncEnabled != null -> if (autoSyncEnabled) "Enabled Cloud Auto-Sync" else "Paused Cloud Auto-Sync"
+            else -> "Updated Automation Preferences"
+        }
+
         viewModelScope.launch {
             repository.updatePreferencesFields(updates)
                 .onSuccess {
+                    if (beforePrefs != afterPrefs) {
+                        recordGlobalUndo(
+                            GlobalUndoEntry(
+                                domain = changedDomain,
+                                title = summaryTitle,
+                                detail = "${updates.size} preference(s) updated",
+                                beforePrefs = beforePrefs,
+                                afterPrefs = afterPrefs
+                            )
+                        )
+                    }
                     if (autoSyncEnabled == true && isCloudMode) {
                         performCloudSync(reason = "Auto-sync enabled", showSnackbar = true)
                     } else if (autoSyncEnabled == false && isCloudMode) {
@@ -3001,6 +3761,21 @@ class ChronoViewModel(
                 }
 
                 val report = executeAiActions(parsed.actions)
+                report.undoEntry?.let { recordGlobalUndo(it) }
+                if (report.scheduleChangeBefore.isNotEmpty() || report.scheduleChangeAfter.isNotEmpty()) {
+                    val histType = when {
+                        report.scheduleChangeBefore.isEmpty() -> ScheduleChangeType.ADDED
+                        report.scheduleChangeAfter.isEmpty() -> ScheduleChangeType.DELETED
+                        else -> ScheduleChangeType.EDITED
+                    }
+                    recordScheduleHistory(
+                        changeType = histType,
+                        summary = "External AI: ${report.appliedNotes.take(2).joinToString(", ").ifBlank { "Updated schedule" }}",
+                        affectedTagId = report.primaryScheduleTagId ?: BuiltInTags.COLLEGE,
+                        beforeSnapshots = report.scheduleChangeBefore,
+                        afterSnapshots = report.scheduleChangeAfter
+                    )
+                }
                 val summary = report.appliedNotes.joinToString(" • ")
 
                 // Best-effort chat history logging — never fail the user's applied changes if logging fails
@@ -3176,6 +3951,21 @@ class ChronoViewModel(
         aiResult.onSuccess { parsed ->
             _lastFailedAiPrompt.value = null
             val report = executeAiActions(parsed.actions)
+            report.undoEntry?.let { recordGlobalUndo(it) }
+            if (report.scheduleChangeBefore.isNotEmpty() || report.scheduleChangeAfter.isNotEmpty()) {
+                val histType = when {
+                    report.scheduleChangeBefore.isEmpty() -> ScheduleChangeType.ADDED
+                    report.scheduleChangeAfter.isEmpty() -> ScheduleChangeType.DELETED
+                    else -> ScheduleChangeType.EDITED
+                }
+                recordScheduleHistory(
+                    changeType = histType,
+                    summary = "AI (${parsed.providerUsed}): ${report.appliedNotes.take(2).joinToString(", ").ifBlank { "Updated schedule" }}",
+                    affectedTagId = report.primaryScheduleTagId ?: BuiltInTags.COLLEGE,
+                    beforeSnapshots = report.scheduleChangeBefore,
+                    afterSnapshots = report.scheduleChangeAfter
+                )
+            }
             val summary = report.appliedNotes.joinToString(" • ")
             repository.appendAiMessage(
                 sessionId = sessionId,

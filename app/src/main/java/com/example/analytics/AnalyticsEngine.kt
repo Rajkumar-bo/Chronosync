@@ -130,7 +130,8 @@ object AnalyticsEngine {
         dateKey: String,
         schedules: List<ScheduleItem>
     ): DailyAnalyticsRecord {
-        val active = schedules.filter { it.enabled }
+        val dayIso = com.example.data.weekdayIsoFromDateKey(dateKey)
+        val active = schedules.filter { it.enabled && (dayIso == null || it.runsOnDay(dayIso)) }
         val byTag = active.groupBy { it.tagId.ifBlank { BuiltInTags.COLLEGE } }
         val tagMap = byTag.mapValues { (tagId, list) ->
             val attended = list.filter { it.isCompletedToday(dateKey) }
@@ -163,7 +164,8 @@ object AnalyticsEngine {
         todayKey: String = todayDateKey(),
         filterTagId: String? = null
     ): AnalyticsDashboardSnapshot {
-        val enabledSchedules = schedules.filter { it.enabled }
+        val todayDayIso = com.example.data.weekdayIsoFromDateKey(todayKey)
+        val enabledSchedules = schedules.filter { it.enabled && (todayDayIso == null || it.runsOnDay(todayDayIso)) }
         val filteredSchedules = if (filterTagId.isNullOrBlank()) {
             enabledSchedules
         } else {

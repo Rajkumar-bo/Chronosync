@@ -6,6 +6,7 @@ import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -61,9 +62,18 @@ data class ScheduleItem(
     val permanent: Boolean = true,
     val expiresAtMillis: Long = 0L,
     val durationHours: Long = 0L,
+    val repeatDays: List<Int> = emptyList(), // Empty (or 1..7) = Every Day; otherwise ISO 1=Mon..7=Sun
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun runsOnDay(dayIso: Int): Boolean {
+        if (dayIso !in 1..7) return true
+        val normalized = normalizeRepeatDays(repeatDays)
+        return normalized.isEmpty() || dayIso in normalized
+    }
+
+    fun repeatDaysLabel(): String = formatRepeatDaysLabel(repeatDays)
+
     fun isCompletedToday(todayKey: String = todayDateKey()): Boolean =
         completedDate.isNotBlank() && completedDate == todayKey
 
@@ -239,8 +249,109 @@ data class ScheduleDraft(
     val autoTimer: Boolean = false,
     val permanent: Boolean = true,
     val tempDurationHours: Long = 24L,
-    val expiresAtMillis: Long = 0L
+    val expiresAtMillis: Long = 0L,
+    val repeatDays: List<Int> = emptyList()
 )
+
+enum class ScheduleWeekday(
+    val isoDay: Int,
+    val shortName: String,
+    val initial: String,
+    val fullName: String
+) {
+    MON(1, "Mon", "M", "Monday"),
+    TUE(2, "Tue", "T", "Tuesday"),
+    WED(3, "Wed", "W", "Wednesday"),
+    THU(4, "Thu", "T", "Thursday"),
+    FRI(5, "Fri", "F", "Friday"),
+    SAT(6, "Sat", "S", "Saturday"),
+    SUN(7, "Sun", "S", "Sunday");
+
+    companion object {
+        val WEEKDAYS = listOf(1, 2, 3, 4, 5)
+        val MWF = listOf(1, 3, 5)
+        val TTH = listOf(2, 4)
+        val WEEKEND = listOf(6, 7)
+
+        fun fromIso(isoDay: Int): ScheduleWeekday? = entries.firstOrNull { it.isoDay == isoDay }
+    }
+}
+
+fun normalizeRepeatDays(days: Collection<Int>): List<Int> {
+    val clean = days.filter { it in 1..7 }.distinct().sorted()
+    return if (clean.isEmpty() || clean.size == 7) emptyList() else clean
+}
+
+fun formatRepeatDaysLabel(repeatDays: Collection<Int>): String {
+    val norm = normalizeRepeatDays(repeatDays)
+    if (norm.isEmpty()) return "Daily"
+    return when (norm) {
+        ScheduleWeekday.WEEKDAYS -> "Weekdays"
+        ScheduleWeekday.MWF -> "Mon, Wed, Fri"
+        ScheduleWeekday.TTH -> "Tue, Thu"
+        ScheduleWeekday.WEEKEND -> "Weekend"
+        else -> norm.mapNotNull { ScheduleWeekday.fromIso(it)?.shortName }.joinToString(", ")
+    }
+}
+
+fun todayWeekdayIso(nowMillis: Long = System.currentTimeMillis()): Int {
+    val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+    return when (cal.get(Calendar.DAY_OF_WEEK)) {
+        Calendar.MONDAY -> 1
+        Calendar.TUESDAY -> 2
+        Calendar.WEDNESDAY -> 3
+        Calendar.THURSDAY -> 4
+        Calendar.FRIDAY -> 5
+        Calendar.SATURDAY -> 6
+        Calendar.SUNDAY -> 7
+        else -> 1
+    }
+}
+
+fun weekdayIsoFromDateKey(dateKey: String): Int? {
+    val trimmed = dateKey.trim()
+    if (trimmed.isEmpty()) return null
+    return runCatching {
+        val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(trimmed)
+            ?: return@runCatching null
+        todayWeekdayIso(parsed.time)
+    }.getOrNull()
+}
+
+fun parseRepeatDaysText(raw: String): List<Int> {
+    val cleaned = raw.trim().lowercase(Locale.US)
+    if (cleaned.isEmpty() || cleaned == "daily" || cleaned == "every day" || cleaned == "everyday" || cleaned == "all") {
+        return emptyList()
+    }
+    if (cleaned == "weekdays" || cleaned == "weekday" || cleaned == "mon-fri" || cleaned == "mon to fri") {
+        return ScheduleWeekday.WEEKDAYS
+    }
+    if (cleaned == "weekend" || cleaned == "weekends" || cleaned == "sat-sun") {
+        return ScheduleWeekday.WEEKEND
+    }
+    if (cleaned == "mwf") return ScheduleWeekday.MWF
+    if (cleaned == "tth" || cleaned == "tue/thu") return ScheduleWeekday.TTH
+
+    val found = mutableListOf<Int>()
+    val tokens = cleaned.split(Regex("[,\\s/|&]+")).filter { it.isNotBlank() }
+    for (token in tokens) {
+        val num = token.toIntOrNull()
+        if (num != null && num in 1..7) {
+            found.add(num)
+            continue
+        }
+        when {
+            token.startsWith("mon") || token == "m" -> found.add(1)
+            token.startsWith("tue") || token == "tu" -> found.add(2)
+            token.startsWith("wed") || token == "w" -> found.add(3)
+            token.startsWith("thu") || token == "th" -> found.add(4)
+            token.startsWith("fri") || token == "f" -> found.add(5)
+            token.startsWith("sat") || token == "sa" -> found.add(6)
+            token.startsWith("sun") || token == "su" -> found.add(7)
+        }
+    }
+    return normalizeRepeatDays(found)
+}
 
 fun formatTime12h(timeMinutes: Long): String {
     val clamped = timeMinutes.coerceIn(0L, 1439L)

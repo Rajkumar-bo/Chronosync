@@ -73,13 +73,22 @@ object ScheduleConflictDetector {
     private const val DAY_WINDOW_END_MINUTES = 1380L  // 11:00 PM
     private const val MIN_USEFUL_GAP_MINUTES = 15L
 
+    fun schedulesShareAnyDay(a: ScheduleItem, b: ScheduleItem): Boolean {
+        return (1..7).any { day -> a.runsOnDay(day) && b.runsOnDay(day) }
+    }
+
     fun detectConflicts(
         schedules: List<ScheduleItem>,
         customTags: List<CustomTag> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        dayOfWeekIso: Int? = null
     ): ScheduleConflictReport {
         val active = schedules
-            .filter { it.enabled && !it.isExpired(nowMillis) }
+            .filter { item ->
+                item.enabled &&
+                    !item.isExpired(nowMillis) &&
+                    (dayOfWeekIso == null || item.runsOnDay(dayOfWeekIso))
+            }
             .sortedWith(compareBy<ScheduleItem>({ it.timeMinutes }, { it.sortOrder }, { it.id }))
 
         if (active.size < 2) {
@@ -102,6 +111,7 @@ object ScheduleConflictDetector {
                 val bStart = b.timeMinutes.coerceIn(0L, 1439L)
                 // Because active is sorted by timeMinutes, once bStart >= aEnd no later item overlaps a
                 if (bStart >= aEnd) break
+                if (dayOfWeekIso == null && !schedulesShareAnyDay(a, b)) continue
 
                 val bEnd = (bStart + b.durationMinutes.coerceAtLeast(1L)).coerceAtMost(1440L)
                 val overlapStart = maxOf(aStart, bStart)
@@ -200,10 +210,11 @@ object ScheduleConflictDetector {
         schedules: List<ScheduleItem>,
         moves: List<AiConflictMove>,
         customTags: List<CustomTag> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        dayOfWeekIso: Int? = null
     ): Int {
         if (moves.isEmpty()) {
-            return detectConflicts(schedules, customTags, nowMillis).conflicts.size
+            return detectConflicts(schedules, customTags, nowMillis, dayOfWeekIso).conflicts.size
         }
         val moveById = moves.associateBy { it.scheduleId }
         val simulated = schedules.map { item ->
@@ -214,6 +225,6 @@ object ScheduleConflictDetector {
                 item
             }
         }
-        return detectConflicts(simulated, customTags, nowMillis).conflicts.size
+        return detectConflicts(simulated, customTags, nowMillis, dayOfWeekIso).conflicts.size
     }
 }

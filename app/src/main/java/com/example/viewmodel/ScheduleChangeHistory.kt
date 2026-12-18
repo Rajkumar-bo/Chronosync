@@ -37,7 +37,8 @@ data class ScheduleSnapshotRecord(
     val autoTimer: Boolean = false,
     val completedDate: String = "",
     val permanent: Boolean = true,
-    val durationHours: Long = 0L
+    val durationHours: Long = 0L,
+    val repeatDays: List<Int> = emptyList()
 ) {
     fun toDraft(): ScheduleDraft = ScheduleDraft(
         title = title.ifBlank { "Scheduled Class" },
@@ -49,7 +50,8 @@ data class ScheduleSnapshotRecord(
         autoAlarm = autoAlarm,
         autoTimer = autoTimer,
         permanent = permanent,
-        tempDurationHours = if (durationHours > 0L) durationHours else 24L
+        tempDurationHours = if (durationHours > 0L) durationHours else 24L,
+        repeatDays = com.example.data.normalizeRepeatDays(repeatDays)
     )
 
     companion object {
@@ -65,7 +67,8 @@ data class ScheduleSnapshotRecord(
             autoTimer = item.autoTimer,
             completedDate = item.completedDate,
             permanent = item.permanent,
-            durationHours = item.durationHours
+            durationHours = item.durationHours,
+            repeatDays = com.example.data.normalizeRepeatDays(item.repeatDays)
         )
 
         fun fromDraft(draft: ScheduleDraft, id: String = ""): ScheduleSnapshotRecord = ScheduleSnapshotRecord(
@@ -80,7 +83,8 @@ data class ScheduleSnapshotRecord(
             autoTimer = draft.autoTimer,
             completedDate = "",
             permanent = draft.permanent,
-            durationHours = if (draft.permanent) 0L else draft.tempDurationHours
+            durationHours = if (draft.permanent) 0L else draft.tempDurationHours,
+            repeatDays = com.example.data.normalizeRepeatDays(draft.repeatDays)
         )
     }
 }
@@ -309,6 +313,7 @@ object ScheduleChangeHistoryStore {
                     put("completedDate", s.completedDate)
                     put("permanent", s.permanent)
                     put("durationHours", s.durationHours)
+                    put("repeatDays", JSONArray(com.example.data.normalizeRepeatDays(s.repeatDays)))
                 }
             )
         }
@@ -320,6 +325,15 @@ object ScheduleChangeHistoryStore {
         return buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val daysArr = obj.optJSONArray("repeatDays")
+                val parsedDays = buildList {
+                    if (daysArr != null) {
+                        for (d in 0 until daysArr.length()) {
+                            val day = daysArr.optInt(d, -1)
+                            if (day in 1..7) add(day)
+                        }
+                    }
+                }
                 add(
                     ScheduleSnapshotRecord(
                         id = obj.optString("id", ""),
@@ -333,7 +347,8 @@ object ScheduleChangeHistoryStore {
                         autoTimer = obj.optBoolean("autoTimer", false),
                         completedDate = obj.optString("completedDate", ""),
                         permanent = obj.optBoolean("permanent", true),
-                        durationHours = obj.optLong("durationHours", 0L)
+                        durationHours = obj.optLong("durationHours", 0L),
+                        repeatDays = com.example.data.normalizeRepeatDays(parsedDays)
                     )
                 )
             }

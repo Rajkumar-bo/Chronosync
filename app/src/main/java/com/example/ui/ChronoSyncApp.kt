@@ -35,6 +35,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
@@ -53,6 +55,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -87,6 +90,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
@@ -336,6 +340,9 @@ private fun AuthenticatedChronoWorkspace(
     val conflictResolutionState by viewModel.conflictResolutionState.collectAsStateWithLifecycle()
     val pomodoroState by viewModel.pomodoroState.collectAsStateWithLifecycle()
     val scheduleChangeHistory by viewModel.scheduleChangeHistory.collectAsStateWithLifecycle()
+    val typographyTheme by viewModel.typographyThemeState.collectAsStateWithLifecycle()
+    val globalUndoStack by viewModel.globalUndoStack.collectAsStateWithLifecycle()
+    val globalRedoStack by viewModel.globalRedoStack.collectAsStateWithLifecycle()
 
     // Initialize saved Google Cloud Auto-Sync check interval & honor pending Guest -> Google auto-sync request
     LaunchedEffect(context, isGuestMode) {
@@ -755,6 +762,8 @@ private fun AuthenticatedChronoWorkspace(
 
     var showExportDialog by remember { mutableStateOf(false) }
     var showAiProviderSheet by remember { mutableStateOf(false) }
+    var showAiThemeDialog by remember { mutableStateOf(false) }
+    var showGlobalUndoSheet by remember { mutableStateOf(false) }
     var navigateToSchedulesOnNextFocus by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingFocusTagId) {
@@ -959,7 +968,8 @@ private fun AuthenticatedChronoWorkspace(
     ChronoSyncTheme(
         darkTheme = activeDarkTheme,
         sectionColors = sectionColorScheme,
-        activeAccent = currentAccent
+        activeAccent = currentAccent,
+        typographyTheme = typographyTheme
     ) {
         CompositionLocalProvider(LocalThreeDEnabled provides threeDAnimationsEnabled) {
             BoxWithConstraints(
@@ -1166,6 +1176,9 @@ private fun AuthenticatedChronoWorkspace(
                                 onRestoreScheduleHistoryEntry = viewModel::restoreScheduleHistoryEntry,
                                 onClearScheduleChangeHistory = viewModel::clearScheduleChangeHistory,
                                 onApplySkippedHealthyShift = viewModel::applySkippedClassHealthyShift,
+                                onOpenAiThemeDialog = { showAiThemeDialog = true },
+                                onOpenGlobalUndo = { showGlobalUndoSheet = true },
+                                undoCount = globalUndoStack.size,
                                 darkTheme = activeDarkTheme,
                                 onToggleTheme = handleToggleTheme,
                                 onScrollDownHideBars = {
@@ -1376,6 +1389,7 @@ private fun AuthenticatedChronoWorkspace(
                                 canRetry = canRetryAiPrompt,
                                 aiProviderConfig = aiProviderConfig,
                                 onOpenAiProviderSetup = { showAiProviderSheet = true },
+                                onOpenAiThemeDialog = { showAiThemeDialog = true },
                                 onNewChat = viewModel::startNewAiChat,
                                 onSelectSession = viewModel::selectAiSession,
                                 onDeleteSession = viewModel::deleteAiSession,
@@ -1555,7 +1569,12 @@ private fun AuthenticatedChronoWorkspace(
                                     )
                                 },
                                 onCheckGitHubUpdateNow = { runGitHubWorkflowUpdateCheck(manual = true) },
-                                onInstallGitHubUpdateNow = { installLatestGitHubUpdate() }
+                                onInstallGitHubUpdateNow = { installLatestGitHubUpdate() },
+                                currentTypographyTheme = typographyTheme,
+                                onSelectTypographyTheme = viewModel::setTypographyTheme,
+                                onOpenAiThemeDialog = { showAiThemeDialog = true },
+                                undoCount = globalUndoStack.size,
+                                onOpenGlobalUndo = { showGlobalUndoSheet = true }
                             )
                                 }
                             }
@@ -1773,6 +1792,104 @@ private fun AuthenticatedChronoWorkspace(
                                 }
                             }
                         }
+                        // Persistent 3D Global Undo Pill (1-tap Undo Last or open Undo Anything & Everything sheet)
+                        if (globalUndoStack.isNotEmpty() || globalRedoStack.isNotEmpty()) {
+                            val pillBottomPadding = when {
+                                useNavigationRail -> 16.dp
+                                bottomBarVisible -> 132.dp
+                                else -> 68.dp
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                shadowElevation = 10.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 14.dp, bottom = pillBottomPadding)
+                                    .threeDDepthCard(
+                                        accentColor = currentAccent,
+                                        cornerRadius = 24.dp,
+                                        elevation = 10.dp,
+                                        specularSweep = globalUndoStack.isNotEmpty(),
+                                        animateEntrance = false
+                                    )
+                                    .testTag("global_undo_pill")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                ) {
+                                    if (globalUndoStack.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.confirm()
+                                                viewModel.undoLatestGlobalChange()
+                                            },
+                                            modifier = Modifier.testTag("quick_undo_last_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Undo,
+                                                contentDescription = "Undo last change",
+                                                tint = currentAccent
+                                            )
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                haptics.tick()
+                                                showGlobalUndoSheet = true
+                                            },
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = currentAccent.copy(alpha = 0.14f),
+                                            modifier = Modifier
+                                                .padding(end = 4.dp)
+                                                .testTag("open_global_undo_sheet_button")
+                                        ) {
+                                            Text(
+                                                text = "Undo (${globalUndoStack.size})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = currentAccent,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                                            )
+                                        }
+                                    } else {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.confirm()
+                                                viewModel.redoLatestGlobalChange()
+                                            },
+                                            modifier = Modifier.testTag("quick_redo_last_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Redo,
+                                                contentDescription = "Redo last undone change",
+                                                tint = currentAccent
+                                            )
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                haptics.tick()
+                                                showGlobalUndoSheet = true
+                                            },
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = currentAccent.copy(alpha = 0.14f),
+                                            modifier = Modifier
+                                                .padding(end = 4.dp)
+                                                .testTag("open_global_undo_sheet_button")
+                                        ) {
+                                            Text(
+                                                text = "Redo (${globalRedoStack.size})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = currentAccent,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1812,6 +1929,38 @@ private fun AuthenticatedChronoWorkspace(
             }
         }
     }
+
+        if (showAiThemeDialog) {
+            AiThemeCustomizerDialog(
+                currentDarkMode = activeDarkTheme,
+                accentColor = currentAccent,
+                onDismiss = { showAiThemeDialog = false },
+                onApplyThemeBundle = { bundle ->
+                    activeDarkTheme = bundle.darkModeRecommended
+                    onPersistLocalTheme(bundle.darkModeRecommended)
+                    viewModel.applyAiThemeBundle(bundle)
+                    showAiThemeDialog = false
+                }
+            )
+        }
+
+        if (showGlobalUndoSheet) {
+            GlobalUndoSheet(
+                undoEntries = globalUndoStack,
+                redoEntries = globalRedoStack,
+                customTags = (customTagsState as? UiState.Success)?.data.orEmpty(),
+                accentColor = currentAccent,
+                onDismiss = { showGlobalUndoSheet = false },
+                onUndoLatest = viewModel::undoLatestGlobalChange,
+                onUndoSpecific = viewModel::undoSpecificGlobalChange,
+                onUndoEverything = {
+                    viewModel.undoEverything()
+                    showGlobalUndoSheet = false
+                },
+                onRedoLatest = viewModel::redoLatestGlobalChange,
+                onClearHistory = viewModel::clearGlobalUndoHistory
+            )
+        }
 
         if (showAiProviderSheet) {
             AiProviderSetupSheet(

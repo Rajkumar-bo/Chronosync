@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -72,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AppPreferences
 import com.example.data.SectionKey
+import com.example.ui.theme.AppTypographyTheme
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
 import com.example.updater.AutoSyncAndUpdatePreferences
@@ -139,7 +142,12 @@ fun SettingsScreen(
     onChangeStretchBreakMinutes: (Int) -> Unit = {},
     onChangeDailySittingLimitMinutes: (Int) -> Unit = {},
     onRefreshHomeWidget: () -> Unit = {},
-    onHomeWidgetNotice: (String) -> Unit = {}
+    onHomeWidgetNotice: (String) -> Unit = {},
+    currentTypographyTheme: AppTypographyTheme = AppTypographyTheme.CHRONO_TECH,
+    onSelectTypographyTheme: (AppTypographyTheme) -> Unit = {},
+    onOpenAiThemeDialog: () -> Unit = {},
+    undoCount: Int = 0,
+    onOpenGlobalUndo: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptics = rememberChronoHaptics()
@@ -1042,7 +1050,7 @@ fun SettingsScreen(
             }
         }
 
-        // Appearance Mode Card
+        // Appearance Mode & Global Undo Time Travel + AI Palette/Typography Studio
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -1071,6 +1079,170 @@ fun SettingsScreen(
                         onCheckedChange = onToggleDarkTheme,
                         modifier = Modifier.testTag("dark_theme_switch")
                     )
+                }
+            }
+        }
+
+        // Global Undo Anything or Everything Card
+        item {
+            val undoAccent = sectionColors.tags
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .threeDDepthCard(accentColor = undoAccent, cornerRadius = 20.dp, elevation = 10.dp)
+                    .border(1.dp, undoAccent.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    ) {
+                        ThreeDOrbIconBadge(
+                            icon = Icons.AutoMirrored.Filled.Undo,
+                            tint = undoAccent,
+                            contentDescription = null,
+                            size = 40.dp,
+                            iconSize = 20.dp
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Undo Anything & Everything",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Selectively undo any past change or roll back all ($undoCount ready)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            haptics.tick()
+                            onOpenGlobalUndo()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = undoAccent),
+                        modifier = Modifier.testTag("settings_open_global_undo_button")
+                    ) {
+                        Text(
+                            text = if (undoCount > 0) "Undo ($undoCount)" else "Timeline",
+                            color = NamedColorPalette.onColorFor(undoAccent)
+                        )
+                    }
+                }
+            }
+        }
+
+        // AI App Customizer & Typography Themes Card
+        item {
+            val aiThemeAccent = sectionColors.ai
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .threeDDepthCard(
+                        accentColor = aiThemeAccent,
+                        cornerRadius = 20.dp,
+                        elevation = 10.dp,
+                        specularSweep = true
+                    )
+                    .border(1.dp, aiThemeAccent.copy(alpha = 0.42f), RoundedCornerShape(20.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        ) {
+                            ThreeDOrbIconBadge(
+                                icon = Icons.Filled.FontDownload,
+                                tint = aiThemeAccent,
+                                contentDescription = null,
+                                size = 40.dp,
+                                iconSize = 20.dp
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "AI Palette & Typography Studio",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Current typography: ${currentTypographyTheme.displayName} (${currentTypographyTheme.pairingLabel})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppTypographyTheme.entries.forEach { themeOption ->
+                            val selected = currentTypographyTheme == themeOption
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    haptics.tick()
+                                    onSelectTypographyTheme(themeOption)
+                                },
+                                label = { Text(themeOption.displayName) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = aiThemeAccent.copy(alpha = 0.22f),
+                                    selectedLabelColor = aiThemeAccent
+                                ),
+                                modifier = Modifier.testTag("typography_chip_${themeOption.id}")
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            haptics.tick()
+                            onOpenAiThemeDialog()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = aiThemeAccent),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_ai_theme_dialog_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = NamedColorPalette.onColorFor(aiThemeAccent),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Generate Custom Palette & Fonts with AI",
+                            color = NamedColorPalette.onColorFor(aiThemeAccent),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }

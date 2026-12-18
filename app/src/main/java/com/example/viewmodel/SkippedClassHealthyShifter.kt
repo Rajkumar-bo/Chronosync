@@ -62,6 +62,75 @@ object SkippedClassHealthyShifter {
     }
 
     /**
+     * Computes the end time (+ ergonomic break) of the latest class marked completed/taken today.
+     */
+    fun afterLastTakenClassMinutes(
+        allSchedules: List<ScheduleItem>,
+        selectedSkippedIds: Set<String> = emptySet(),
+        todayKey: String = todayDateKey(),
+        stretchBreakMinutes: Int = 5,
+        dayOfWeekIso: Int? = null
+    ): Long? {
+        val lastTakenEnd = allSchedules
+            .asSequence()
+            .filter {
+                it.id !in selectedSkippedIds &&
+                    it.isCompletedToday(todayKey) &&
+                    (dayOfWeekIso == null || it.runsOnDay(dayOfWeekIso))
+            }
+            .maxOfOrNull { (it.timeMinutes + it.durationMinutes.coerceAtLeast(1L)).coerceAtMost(1439L) }
+            ?: return null
+        return (lastTakenEnd + stretchBreakMinutes.coerceIn(0, 30)).coerceIn(MIN_ANCHOR_MINUTES, 1380L)
+    }
+
+    /**
+     * Computes the start time strictly after the last taken or active unselected class (+ break).
+     */
+    fun afterLastClassStartMinutes(
+        allSchedules: List<ScheduleItem>,
+        selectedSkippedIds: Set<String> = emptySet(),
+        todayKey: String = todayDateKey(),
+        stretchBreakMinutes: Int = 5,
+        nowMillis: Long = System.currentTimeMillis(),
+        dayOfWeekIso: Int? = null
+    ): Long? {
+        val lastEnd = allSchedules
+            .asSequence()
+            .filter {
+                it.id !in selectedSkippedIds &&
+                    (dayOfWeekIso == null || it.runsOnDay(dayOfWeekIso)) &&
+                    (it.isCompletedToday(todayKey) || (it.enabled && !it.isExpired(nowMillis)))
+            }
+            .maxOfOrNull { (it.timeMinutes + it.durationMinutes.coerceAtLeast(1L)).coerceAtMost(1439L) }
+            ?: return null
+        return (lastEnd + stretchBreakMinutes.coerceIn(0, 30)).coerceIn(MIN_ANCHOR_MINUTES, 1380L)
+    }
+
+    /**
+     * Best default anchor: places skipped classes after the last taken/scheduled class (and not earlier than current time).
+     */
+    fun resolvedDefaultAnchorMinutes(
+        allSchedules: List<ScheduleItem>,
+        selectedSkippedIds: Set<String>,
+        nowMinutes: Long = ScheduledMultiTimerPlanner.currentSecondsOfDay() / 60L,
+        todayKey: String = todayDateKey(),
+        stretchBreakMinutes: Int = 5,
+        nowMillis: Long = System.currentTimeMillis(),
+        dayOfWeekIso: Int? = null
+    ): Long {
+        val nowSlot = defaultAnchorStartMinutes(nowMinutes)
+        val afterLast = afterLastClassStartMinutes(
+            allSchedules = allSchedules,
+            selectedSkippedIds = selectedSkippedIds,
+            todayKey = todayKey,
+            stretchBreakMinutes = stretchBreakMinutes,
+            nowMillis = nowMillis,
+            dayOfWeekIso = dayOfWeekIso
+        )
+        return maxOf(nowSlot, afterLast ?: nowSlot).coerceIn(MIN_ANCHOR_MINUTES, 1380L)
+    }
+
+    /**
      * Suggests classes likely skipped earlier today (not completed today and scheduled before [nowMinutes]).
      */
     fun suggestMissedTodayIds(
@@ -69,13 +138,17 @@ object SkippedClassHealthyShifter {
         nowMinutes: Long = ScheduledMultiTimerPlanner.currentSecondsOfDay() / 60L,
         todayKey: String = todayDateKey(),
         tagFilterId: String? = null,
-        customTags: List<CustomTag> = emptyList()
+        customTags: List<CustomTag> = emptyList(),
+        dayOfWeekIso: Int? = null
     ): Set<String> {
         return schedules
             .asSequence()
             .filter { item ->
                 tagFilterId == null ||
                     ScheduledMultiTimerPlanner.matchesTag(tagFilterId, item.tagId, customTags)
+            }
+            .filter { item ->
+                dayOfWeekIso == null || item.runsOnDay(dayOfWeekIso)
             }
             .filter { item ->
                 !item.isCompletedToday(todayKey) && item.timeMinutes < nowMinutes
@@ -125,7 +198,8 @@ object SkippedClassHealthyShifter {
         stretchBreakMinutes: Int = 5,
         dailySittingCapMinutes: Int = 240,
         enforceDailyCap: Boolean = true,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        dayOfWeekIso: Int? = null
     ): SkippedClassShiftPlan {
         val safeMaxBlock = maxContinuousMinutes.coerceIn(15, 60)
         val safeStretch = stretchBreakMinutes.coerceIn(3, 15)
@@ -137,7 +211,12 @@ object SkippedClassHealthyShifter {
             .sortedWith(compareBy<ScheduleItem>({ it.timeMinutes }, { it.sortOrder }, { it.id }))
 
         val unselectedActive = allSchedules
-            .filter { it.id !in selectedSkippedIds && it.enabled && !it.isExpired(nowMillis) }
+            .filter {
+                it.id !in selectedSkippedIds &&
+                    it.enabled &&
+                    !it.isExpired(nowMillis) &&
+                    (dayOfWeekIso == null || it.runsOnDay(dayOfWeekIso))
+            }
 
         val existingSeatedTodayMinutes = unselectedActive
             .sumOf { it.durationMinutes.coerceIn(1L, 720L) }

@@ -207,6 +207,7 @@ class ChronoRepository(
             val safeTime = draft.timeMinutes.coerceIn(0L, 1439L)
             val safeDuration = draft.durationMinutes.coerceIn(1L, 1440L)
             val safeOrder = sortOrder.coerceIn(0L, 100000L)
+            val cleanRepeatDays = normalizeRepeatDays(draft.repeatDays)
             val payload = mapOf(
                 "title" to cleanTitle,
                 "notes" to cleanNotes,
@@ -221,6 +222,7 @@ class ChronoRepository(
                 "permanent" to draft.permanent,
                 "expiresAtMillis" to expiresAt,
                 "durationHours" to safeTempHours,
+                "repeatDays" to cleanRepeatDays,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -289,6 +291,7 @@ class ChronoRepository(
                     "permanent" to draft.permanent,
                     "expiresAtMillis" to expiresAt,
                     "durationHours" to safeTempHours,
+                    "repeatDays" to normalizeRepeatDays(draft.repeatDays),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -349,7 +352,8 @@ class ChronoRepository(
         completedDate: String?,
         permanent: Boolean?,
         tempDurationHours: Long?,
-        expiresAtMillis: Long?
+        expiresAtMillis: Long?,
+        repeatDays: List<Int>?
     ): Result<Unit> {
         var docPath = "users/unknown/schedules/$scheduleId"
         return try {
@@ -374,6 +378,7 @@ class ChronoRepository(
             autoTimer?.let { updates["autoTimer"] = it }
             sortOrder?.let { updates["sortOrder"] = it.coerceIn(0L, 100000L) }
             completedDate?.let { updates["completedDate"] = it.trim().take(16) }
+            repeatDays?.let { updates["repeatDays"] = normalizeRepeatDays(it) }
             if (permanent != null) {
                 updates["permanent"] = permanent
                 if (permanent) {
@@ -393,12 +398,16 @@ class ChronoRepository(
             } catch (e: FirebaseFirestoreException) {
                 val hasExtendedFields = updates.containsKey("permanent") ||
                     updates.containsKey("durationHours") ||
-                    updates.containsKey("expiresAtMillis")
+                    updates.containsKey("expiresAtMillis") ||
+                    updates.containsKey("repeatDays")
                 if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED || !hasExtendedFields) {
                     throw e
                 }
                 val compatUpdates = updates.filterKeys {
-                    it != "permanent" && it != "durationHours" && it != "expiresAtMillis"
+                    it != "permanent" &&
+                        it != "durationHours" &&
+                        it != "expiresAtMillis" &&
+                        it != "repeatDays"
                 }
                 docRef.update(compatUpdates).await()
             }

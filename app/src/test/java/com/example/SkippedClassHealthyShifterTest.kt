@@ -164,4 +164,75 @@ class SkippedClassHealthyShifterTest {
         assertEquals(listOf("s1"), restorePlan.itemsToUpdate.map { it.id })
         assertEquals(listOf("s1_split_2"), restorePlan.addedIdsToDelete)
     }
+
+    @Test
+    fun `resolves anchor strictly after last taken class and after latest scheduled class`() {
+        val today = "2026-12-18"
+        val taken = ScheduleItem(
+            id = "t1",
+            title = "Taken Organic Chem",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 600L, // 10:00 AM
+            durationMinutes = 60L, // ends 11:00 AM (660)
+            enabled = true,
+            completedDate = today
+        )
+        val eveningActive = ScheduleItem(
+            id = "e1",
+            title = "Evening Physics",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 1020L, // 5:00 PM
+            durationMinutes = 45L, // ends 5:45 PM (1065)
+            enabled = true,
+            completedDate = ""
+        )
+        val skipped = ScheduleItem(
+            id = "s_skip",
+            title = "Missed Math",
+            tagId = BuiltInTags.COLLEGE,
+            timeMinutes = 540L,
+            durationMinutes = 30L,
+            enabled = true
+        )
+
+        val afterTaken = SkippedClassHealthyShifter.afterLastTakenClassMinutes(
+            allSchedules = listOf(taken, eveningActive, skipped),
+            selectedSkippedIds = setOf("s_skip"),
+            todayKey = today,
+            stretchBreakMinutes = 5
+        )
+        assertEquals(665L, afterTaken)
+
+        val afterLast = SkippedClassHealthyShifter.afterLastClassStartMinutes(
+            allSchedules = listOf(taken, eveningActive, skipped),
+            selectedSkippedIds = setOf("s_skip"),
+            todayKey = today,
+            stretchBreakMinutes = 5
+        )
+        assertEquals(1070L, afterLast)
+
+        val defaultAnchor = SkippedClassHealthyShifter.resolvedDefaultAnchorMinutes(
+            allSchedules = listOf(taken, eveningActive, skipped),
+            selectedSkippedIds = setOf("s_skip"),
+            nowMinutes = 900L, // 3:00 PM
+            todayKey = today,
+            stretchBreakMinutes = 5
+        )
+        assertEquals(1070L, defaultAnchor)
+
+        // When user picks a custom start time (e.g., after taken class at 11:05 AM = 665),
+        // the shifter respects it while still jumping any real conflicting active blocks.
+        val plan = SkippedClassHealthyShifter.planHealthyShift(
+            allSchedules = listOf(taken, eveningActive, skipped),
+            selectedSkippedIds = setOf("s_skip"),
+            anchorStartMinutes = afterTaken!!,
+            maxContinuousMinutes = 45,
+            stretchBreakMinutes = 5,
+            dailySittingCapMinutes = 240,
+            enforceDailyCap = true
+        )
+        assertEquals(1, plan.slots.size)
+        assertEquals(665L, plan.slots[0].shiftedStartMinutes)
+    }
 }
+

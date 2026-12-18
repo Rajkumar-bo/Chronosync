@@ -47,7 +47,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ScheduleItem
+import com.example.data.ScheduleWeekday
 import com.example.data.todayDateKey
+import com.example.data.todayWeekdayIso
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -63,16 +65,25 @@ fun DailyProgressSummaryCard(
     sectionSchedules: List<ScheduleItem>,
     activeTagName: String,
     accentColor: Color,
+    selectedDayIso: Int? = todayWeekdayIso(),
     modifier: Modifier = Modifier
 ) {
     var showSectionOnly by rememberSaveable { mutableStateOf(false) }
 
     val todayKey = remember { todayDateKey() }
+    val todayIso = remember { todayWeekdayIso() }
     val formattedToday = remember {
         SimpleDateFormat("EEE, MMM d", Locale.US).format(Date())
     }
 
-    val scopeItems = if (showSectionOnly) sectionSchedules else allSchedules
+    val rawScopeItems = if (showSectionOnly) sectionSchedules else allSchedules
+    val scopeItems = remember(rawScopeItems, selectedDayIso) {
+        if (selectedDayIso == null) {
+            rawScopeItems
+        } else {
+            rawScopeItems.filter { it.runsOnDay(selectedDayIso) }
+        }
+    }
     val activeTodayTasks = remember(scopeItems) {
         val enabled = scopeItems.filter { it.enabled }
         // If user has items but all are temporarily disabled, still report against total items
@@ -259,14 +270,24 @@ fun DailyProgressSummaryCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        val headerTitle = when {
+                            selectedDayIso == null -> "All Weekly Tasks"
+                            selectedDayIso == todayIso -> "Today's Tasks"
+                            else -> "${ScheduleWeekday.fromIso(selectedDayIso)?.fullName ?: "Day"} Tasks"
+                        }
+                        val headerSub = when {
+                            selectedDayIso == null -> "Every day combined"
+                            selectedDayIso == todayIso -> formattedToday
+                            else -> ScheduleWeekday.fromIso(selectedDayIso)?.shortName ?: formattedToday
+                        }
                         Text(
-                            text = "Today's Tasks",
+                            text = headerTitle,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = formattedToday,
+                            text = headerSub,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -279,7 +300,7 @@ fun DailyProgressSummaryCard(
                         modifier = Modifier.testTag("daily_progress_scope_toggle")
                     ) {
                         Text(
-                            text = if (showSectionOnly) activeTagName else "All Today",
+                            text = if (showSectionOnly) activeTagName else "All Sections",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = completeColor,

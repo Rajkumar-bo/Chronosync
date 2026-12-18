@@ -285,7 +285,8 @@ private class FakeChronoDataSource : ChronoDataSource {
         completedDate: String?,
         permanent: Boolean?,
         tempDurationHours: Long?,
-        expiresAtMillis: Long?
+        expiresAtMillis: Long?,
+        repeatDays: List<Int>?
     ): Result<Unit> {
         schedules.value = schedules.value.map { item ->
             if (item.id != scheduleId) item else item.copy(
@@ -295,7 +296,8 @@ private class FakeChronoDataSource : ChronoDataSource {
                 timeMinutes = timeMinutes ?: item.timeMinutes,
                 durationMinutes = durationMinutes ?: item.durationMinutes,
                 enabled = enabled ?: item.enabled,
-                permanent = permanent ?: item.permanent
+                permanent = permanent ?: item.permanent,
+                repeatDays = repeatDays ?: item.repeatDays
             )
         }
         return Result.success(Unit)

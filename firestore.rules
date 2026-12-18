@@ -45,7 +45,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'title', 'notes', 'tagId', 'timeMinutes', 'durationMinutes',
                'enabled', 'autoAlarm', 'autoTimer', 'sortOrder', 'completedDate',
-               'permanent', 'expiresAtMillis', 'durationHours',
+               'permanent', 'expiresAtMillis', 'durationHours', 'repeatDays',
                'createdAt', 'updatedAt'
              ]) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
@@ -61,6 +61,7 @@ service cloud.firestore {
              (!('permanent' in data) || data.permanent is bool) &&
              (!('expiresAtMillis' in data) || (data.expiresAtMillis is int && data.expiresAtMillis >= 0)) &&
              (!('durationHours' in data) || (data.durationHours is int && data.durationHours >= 0 && data.durationHours <= 87600)) &&
+             (!('repeatDays' in data) || (data.repeatDays is list && data.repeatDays.size() <= 7)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -192,7 +193,7 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'title', 'notes', 'tagId', 'timeMinutes', 'durationMinutes',
                              'enabled', 'autoAlarm', 'autoTimer', 'sortOrder', 'completedDate',
-                             'permanent', 'expiresAtMillis', 'durationHours',
+                             'permanent', 'expiresAtMillis', 'durationHours', 'repeatDays',
                              'updatedAt'
                            ])
                          );

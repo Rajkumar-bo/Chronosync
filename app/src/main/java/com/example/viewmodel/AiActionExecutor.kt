@@ -17,13 +17,19 @@ import com.example.data.todayDateKey
 import com.example.ui.theme.NamedColorPalette
 import java.util.Locale
 
+import com.example.data.normalizeRepeatDays
+
 private const val EXEC_TAG = "AiActionExecutor"
 
 data class AiExecutionReport(
     val appliedNotes: List<String>,
     val failedNotes: List<String>,
     val focusTagId: String?,
-    val focusTagName: String?
+    val focusTagName: String?,
+    val undoEntry: GlobalUndoEntry? = null,
+    val scheduleChangeBefore: List<ScheduleSnapshotRecord> = emptyList(),
+    val scheduleChangeAfter: List<ScheduleSnapshotRecord> = emptyList(),
+    val primaryScheduleTagId: String? = null
 )
 
 /**
@@ -49,10 +55,17 @@ object AiActionExecutor {
     ): AiExecutionReport {
         val summary = mutableListOf<String>()
         val failures = mutableListOf<String>()
+        val initialScheduleMap = initialSchedules.associateBy { it.id }
+        val initialTagMap = initialTags.associateBy { it.id }
+        val initialAlarmMap = initialAlarms.associateBy { it.id }
+        val initialTimerMap = initialTimers.associateBy { it.id }
+
         val schedules = initialSchedules.toMutableList()
         val tags = initialTags.toMutableList()
         val alarms = initialAlarms.toMutableList()
         val timers = initialTimers.toMutableList()
+        var currentPrefs = preferences
+        val modifiedPrefKeys = mutableSetOf<String>()
         var nextOrder = (schedules.maxOfOrNull { it.sortOrder } ?: -1L) + 1L
 
         val tagAliasToRealId = mutableMapOf<String, String>()
@@ -137,6 +150,7 @@ object AiActionExecutor {
                         val durMin = if (action.durationMinutes in 1L..1440L) action.durationMinutes else 45L
                         val isPerm = action.permanent ?: true
                         val tempHours = if (action.durationHours in 1L..87600L) action.durationHours else 24L
+                        val repeatDaysClean = normalizeRepeatDays(action.repeatDays.orEmpty())
                         val draft = ScheduleDraft(
                             title = title,
                             notes = action.notes,
@@ -147,7 +161,8 @@ object AiActionExecutor {
                             autoAlarm = true,
                             autoTimer = false,
                             permanent = isPerm,
-                            tempDurationHours = tempHours
+                            tempDurationHours = tempHours,
+                            repeatDays = repeatDaysClean
                         )
                         repository.addScheduleItem(draft, nextOrder++).onSuccess { newId ->
                             schedules.add(
@@ -160,13 +175,15 @@ object AiActionExecutor {
                                     durationMinutes = durMin,
                                     enabled = draft.enabled,
                                     permanent = isPerm,
-                                    durationHours = if (isPerm) 0L else tempHours
+                                    durationHours = if (isPerm) 0L else tempHours,
+                                    repeatDays = repeatDaysClean
                                 )
                             )
                             scheduleFocusTagId = resolvedTagId
                             val tempNote = if (isPerm) "" else " (${tempHours}h temp)"
+                            val dayNote = if (repeatDaysClean.isNotEmpty()) ", ${com.example.data.formatRepeatDaysLabel(repeatDaysClean)}" else ""
                             val tagLabel = BuiltInTags.displayName(resolvedTagId, tags)
-                            summary.add("Added $title ($tagLabel, ${formatTime12h(timeMin)})$tempNote")
+                            summary.add("Added $title ($tagLabel, ${formatTime12h(timeMin)}$dayNote)$tempNote")
                         }.onFailure { err ->
                             runCatching { Log.w(EXEC_TAG, "ADD_SCHEDULE failed for $title", err) }
                             failures.add("Schedule \"$title\": ${err.localizedMessage ?: "save failed"}")
@@ -192,20 +209,46 @@ object AiActionExecutor {
                         val nextTagId = action.tagId.takeIf { it.isNotBlank() }?.let {
                             resolveOrCreateTagId(it, tags, tagAliasToRealId, lastCreatedCustomTagId, repository, summary, failures)
                         }
+                        val titleUpdate = action.title.takeIf { it.isNotBlank() && it != action.matchTitle }
+                        val notesUpdate = action.notes.takeIf { it.isNotBlank() }
+                        val timeUpdate = action.timeMinutes.takeIf { it in 0L..1439L }
+                        val durationUpdate = action.durationMinutes.takeIf { it in 1L..1440L }
+                        val repeatDaysUpdate = action.repeatDays?.let(::normalizeRepeatDays)
                         repository.updateScheduleItem(
                             scheduleId = target.id,
-                            title = action.title.takeIf { it.isNotBlank() && it != action.matchTitle },
-                            notes = action.notes.takeIf { it.isNotBlank() },
+                            title = titleUpdate,
+                            notes = notesUpdate,
                             tagId = nextTagId,
-                            timeMinutes = action.timeMinutes.takeIf { it in 0L..1439L },
-                            durationMinutes = action.durationMinutes.takeIf { it in 1L..1440L },
+                            timeMinutes = timeUpdate,
+                            durationMinutes = durationUpdate,
                             enabled = action.enabled,
                             completedDate = completedDateUpdate,
                             permanent = action.permanent,
-                            tempDurationHours = tempHoursUpdate
+                            tempDurationHours = tempHoursUpdate,
+                            repeatDays = repeatDaysUpdate
                         ).onSuccess {
-                            scheduleFocusTagId = nextTagId ?: target.tagId
-                            val timeNote = if (action.timeMinutes in 0L..1439L) " -> ${formatTime12h(action.timeMinutes)}" else ""
+                            val nextPerm = action.permanent ?: target.permanent
+                            val nextDurHours = when {
+                                action.permanent == true -> 0L
+                                action.permanent == false -> tempHoursUpdate ?: target.durationHours.takeIf { it > 0L } ?: 24L
+                                else -> tempHoursUpdate ?: target.durationHours
+                            }
+                            val updatedItem = target.copy(
+                                title = titleUpdate ?: target.title,
+                                notes = notesUpdate ?: target.notes,
+                                tagId = nextTagId ?: target.tagId,
+                                timeMinutes = timeUpdate ?: target.timeMinutes,
+                                durationMinutes = durationUpdate ?: target.durationMinutes,
+                                enabled = action.enabled ?: target.enabled,
+                                completedDate = completedDateUpdate ?: target.completedDate,
+                                permanent = nextPerm,
+                                durationHours = nextDurHours,
+                                repeatDays = repeatDaysUpdate ?: target.repeatDays
+                            )
+                            val idx = schedules.indexOfFirst { it.id == target.id }
+                            if (idx >= 0) schedules[idx] = updatedItem
+                            scheduleFocusTagId = updatedItem.tagId
+                            val timeNote = if (timeUpdate != null) " -> ${formatTime12h(timeUpdate)}" else ""
                             summary.add("Updated ${target.title}$timeNote")
                         }.onFailure { err ->
                             runCatching { Log.w(EXEC_TAG, "UPDATE_SCHEDULE failed for ${target.title}", err) }
@@ -226,6 +269,7 @@ object AiActionExecutor {
                         val durMin = if (action.durationMinutes in 1L..1440L) action.durationMinutes else 45L
                         val isPerm = action.permanent ?: true
                         val tempHours = if (action.durationHours in 1L..87600L) action.durationHours else 24L
+                        val repeatDaysClean = normalizeRepeatDays(action.repeatDays.orEmpty())
                         val draft = ScheduleDraft(
                             title = action.title.trim(),
                             notes = action.notes,
@@ -234,7 +278,8 @@ object AiActionExecutor {
                             durationMinutes = durMin,
                             enabled = action.enabled ?: true,
                             permanent = isPerm,
-                            tempDurationHours = tempHours
+                            tempDurationHours = tempHours,
+                            repeatDays = repeatDaysClean
                         )
                         repository.addScheduleItem(draft, nextOrder++).onSuccess { newId ->
                             schedules.add(
@@ -247,7 +292,8 @@ object AiActionExecutor {
                                     durationMinutes = durMin,
                                     enabled = draft.enabled,
                                     permanent = isPerm,
-                                    durationHours = if (isPerm) 0L else tempHours
+                                    durationHours = if (isPerm) 0L else tempHours,
+                                    repeatDays = repeatDaysClean
                                 )
                             )
                             scheduleFocusTagId = resolvedTagId
@@ -307,6 +353,17 @@ object AiActionExecutor {
                             SectionKey.SETTINGS -> "settingsColorName"
                         }
                         if (repository.updatePreferencesFields(mapOf(field to resolved.canonicalName)).isSuccess) {
+                            modifiedPrefKeys.add(field)
+                            currentPrefs = when (sec) {
+                                SectionKey.COLLEGE -> currentPrefs.copy(collegeColorName = resolved.canonicalName)
+                                SectionKey.VACATION -> currentPrefs.copy(vacationColorName = resolved.canonicalName)
+                                SectionKey.ADD_ITEM -> currentPrefs.copy(addItemColorName = resolved.canonicalName)
+                                SectionKey.ALARMS -> currentPrefs.copy(alarmsColorName = resolved.canonicalName)
+                                SectionKey.TIMERS -> currentPrefs.copy(timersColorName = resolved.canonicalName)
+                                SectionKey.AI -> currentPrefs.copy(aiColorName = resolved.canonicalName)
+                                SectionKey.TAGS -> currentPrefs.copy(tagsColorName = resolved.canonicalName)
+                                SectionKey.SETTINGS -> currentPrefs.copy(settingsColorName = resolved.canonicalName)
+                            }
                             summary.add("${sec.label} color -> ${resolved.canonicalName}")
                         }
                     }
@@ -315,6 +372,8 @@ object AiActionExecutor {
                 "SET_THEME" -> {
                     val dark = action.darkTheme
                     if (dark != null && repository.updatePreferencesFields(mapOf("darkTheme" to dark)).isSuccess) {
+                        modifiedPrefKeys.add("darkTheme")
+                        currentPrefs = currentPrefs.copy(darkTheme = dark)
                         summary.add(if (dark) "Switched to Dark Mode" else "Switched to Light Mode")
                     }
                 }
@@ -362,6 +421,8 @@ object AiActionExecutor {
                                 enabled = newEnabled,
                                 repeatDaily = newRepeat
                             )
+                            val alarmIdx = alarms.indexOfFirst { it.id == target.id }
+                            if (alarmIdx >= 0) alarms[alarmIdx] = updatedAlarm
                             if (newEnabled) onScheduleAlarm(updatedAlarm) else onCancelAlarm(target.id)
                             summary.add("Updated alarm $newLabel")
                         }
@@ -444,6 +505,14 @@ object AiActionExecutor {
                     action.earlyAlertEnabled?.let { updates["earlyAlertEnabled"] = it }
                     action.darkTheme?.let { updates["darkTheme"] = it }
                     if (updates.isNotEmpty() && repository.updatePreferencesFields(updates).isSuccess) {
+                        modifiedPrefKeys.addAll(updates.keys)
+                        currentPrefs = currentPrefs.copy(
+                            autoAlarmEnabled = action.autoAlarmEnabled ?: currentPrefs.autoAlarmEnabled,
+                            autoAlarmLeadMinutes = if (action.autoAlarmLeadMinutes in 0L..120L) action.autoAlarmLeadMinutes else currentPrefs.autoAlarmLeadMinutes,
+                            autoTimerEnabled = action.autoTimerEnabled ?: currentPrefs.autoTimerEnabled,
+                            earlyAlertEnabled = action.earlyAlertEnabled ?: currentPrefs.earlyAlertEnabled,
+                            darkTheme = action.darkTheme ?: currentPrefs.darkTheme
+                        )
                         summary.add("Updated app automation settings")
                     }
                 }
@@ -504,13 +573,155 @@ object AiActionExecutor {
 
         val finalFocusId = scheduleFocusTagId ?: tagOnlyFocusId
         val finalFocusName = finalFocusId?.let { BuiltInTags.displayName(it, tags) }
+
+        val finalScheduleMap = schedules.associateBy { it.id }
+        val finalTagMap = tags.associateBy { it.id }
+        val finalAlarmMap = alarms.associateBy { it.id }
+        val finalTimerMap = timers.associateBy { it.id }
+
+        val beforeScheduleSnaps = mutableListOf<ScheduleSnapshotRecord>()
+        val afterScheduleSnaps = mutableListOf<ScheduleSnapshotRecord>()
+        initialScheduleMap.forEach { (id, beforeItem) ->
+            val afterItem = finalScheduleMap[id]
+            if (afterItem == null) {
+                beforeScheduleSnaps.add(ScheduleSnapshotRecord.fromScheduleItem(beforeItem))
+            } else if (afterItem != beforeItem) {
+                beforeScheduleSnaps.add(ScheduleSnapshotRecord.fromScheduleItem(beforeItem))
+                afterScheduleSnaps.add(ScheduleSnapshotRecord.fromScheduleItem(afterItem))
+            }
+        }
+        finalScheduleMap.forEach { (id, afterItem) ->
+            if (id !in initialScheduleMap) {
+                afterScheduleSnaps.add(ScheduleSnapshotRecord.fromScheduleItem(afterItem))
+            }
+        }
+
+        val beforeTagSnaps = mutableListOf<TagSnapshotRecord>()
+        val afterTagSnaps = mutableListOf<TagSnapshotRecord>()
+        initialTagMap.forEach { (id, beforeTag) ->
+            val afterTag = finalTagMap[id]
+            if (afterTag == null) {
+                beforeTagSnaps.add(TagSnapshotRecord.fromCustomTag(beforeTag))
+            } else if (afterTag != beforeTag) {
+                beforeTagSnaps.add(TagSnapshotRecord.fromCustomTag(beforeTag))
+                afterTagSnaps.add(TagSnapshotRecord.fromCustomTag(afterTag))
+            }
+        }
+        finalTagMap.forEach { (id, afterTag) ->
+            if (id !in initialTagMap) {
+                afterTagSnaps.add(TagSnapshotRecord.fromCustomTag(afterTag))
+            }
+        }
+
+        val beforeAlarmSnaps = mutableListOf<AlarmSnapshotRecord>()
+        val afterAlarmSnaps = mutableListOf<AlarmSnapshotRecord>()
+        initialAlarmMap.forEach { (id, beforeAlarm) ->
+            val afterAlarm = finalAlarmMap[id]
+            if (afterAlarm == null) {
+                beforeAlarmSnaps.add(AlarmSnapshotRecord.fromAlarmItem(beforeAlarm))
+            } else if (afterAlarm != beforeAlarm) {
+                beforeAlarmSnaps.add(AlarmSnapshotRecord.fromAlarmItem(beforeAlarm))
+                afterAlarmSnaps.add(AlarmSnapshotRecord.fromAlarmItem(afterAlarm))
+            }
+        }
+        finalAlarmMap.forEach { (id, afterAlarm) ->
+            if (id !in initialAlarmMap) {
+                afterAlarmSnaps.add(AlarmSnapshotRecord.fromAlarmItem(afterAlarm))
+            }
+        }
+
+        val beforeTimerSnaps = mutableListOf<TimerSnapshotRecord>()
+        val afterTimerSnaps = mutableListOf<TimerSnapshotRecord>()
+        initialTimerMap.forEach { (id, beforeTimer) ->
+            val afterTimer = finalTimerMap[id]
+            if (afterTimer == null) {
+                beforeTimerSnaps.add(TimerSnapshotRecord.fromTimerItem(beforeTimer))
+            } else if (afterTimer != beforeTimer) {
+                beforeTimerSnaps.add(TimerSnapshotRecord.fromTimerItem(beforeTimer))
+                afterTimerSnaps.add(TimerSnapshotRecord.fromTimerItem(afterTimer))
+            }
+        }
+        finalTimerMap.forEach { (id, afterTimer) ->
+            if (id !in initialTimerMap) {
+                afterTimerSnaps.add(TimerSnapshotRecord.fromTimerItem(afterTimer))
+            }
+        }
+
+        val beforePrefsSnap = if (modifiedPrefKeys.isNotEmpty()) {
+            buildPartialPrefsSnapshot(preferences, modifiedPrefKeys)
+        } else null
+        val afterPrefsSnap = if (modifiedPrefKeys.isNotEmpty()) {
+            buildPartialPrefsSnapshot(currentPrefs, modifiedPrefKeys)
+        } else null
+
+        val hasUndoableChanges = beforeScheduleSnaps.isNotEmpty() || afterScheduleSnaps.isNotEmpty() ||
+            beforeTagSnaps.isNotEmpty() || afterTagSnaps.isNotEmpty() ||
+            beforeAlarmSnaps.isNotEmpty() || afterAlarmSnaps.isNotEmpty() ||
+            beforeTimerSnaps.isNotEmpty() || afterTimerSnaps.isNotEmpty() ||
+            beforePrefsSnap != null
+
+        val undoEntry = if (hasUndoableChanges) {
+            val primaryDomain = when {
+                beforeScheduleSnaps.isNotEmpty() || afterScheduleSnaps.isNotEmpty() -> UndoDomain.SCHEDULES
+                beforeAlarmSnaps.isNotEmpty() || afterAlarmSnaps.isNotEmpty() -> UndoDomain.ALARMS
+                beforeTimerSnaps.isNotEmpty() || afterTimerSnaps.isNotEmpty() -> UndoDomain.TIMERS
+                modifiedPrefKeys.any { it == "darkTheme" || it.endsWith("ColorName") } -> UndoDomain.THEME
+                beforePrefsSnap != null -> UndoDomain.SETTINGS
+                else -> UndoDomain.TAGS
+            }
+            val titleNote = summary.firstOrNull() ?: "Applied ${summary.size} AI change(s)"
+            val detailNote = summary.drop(1).take(3).joinToString(" • ").ifBlank {
+                finalFocusName?.let { "Section: $it" }.orEmpty()
+            }
+            GlobalUndoEntry(
+                domain = primaryDomain,
+                title = "AI: $titleNote",
+                detail = detailNote,
+                beforeSchedules = beforeScheduleSnaps,
+                afterSchedules = afterScheduleSnaps,
+                beforeAlarms = beforeAlarmSnaps,
+                afterAlarms = afterAlarmSnaps,
+                beforeTimers = beforeTimerSnaps,
+                afterTimers = afterTimerSnaps,
+                beforeTags = beforeTagSnaps,
+                afterTags = afterTagSnaps,
+                beforePrefs = beforePrefsSnap,
+                afterPrefs = afterPrefsSnap
+            )
+        } else null
+
         return AiExecutionReport(
             appliedNotes = summary,
             failedNotes = failures,
             focusTagId = finalFocusId,
-            focusTagName = finalFocusName
+            focusTagName = finalFocusName,
+            undoEntry = undoEntry,
+            scheduleChangeBefore = beforeScheduleSnaps,
+            scheduleChangeAfter = afterScheduleSnaps,
+            primaryScheduleTagId = scheduleFocusTagId
+                ?: beforeScheduleSnaps.firstOrNull()?.tagId
+                ?: afterScheduleSnaps.firstOrNull()?.tagId
         )
     }
+
+    private fun buildPartialPrefsSnapshot(
+        prefs: AppPreferences,
+        keys: Set<String>
+    ): PreferencesSnapshotRecord = PreferencesSnapshotRecord(
+        collegeColorName = if ("collegeColorName" in keys) prefs.collegeColorName else null,
+        vacationColorName = if ("vacationColorName" in keys) prefs.vacationColorName else null,
+        addItemColorName = if ("addItemColorName" in keys) prefs.addItemColorName else null,
+        alarmsColorName = if ("alarmsColorName" in keys) prefs.alarmsColorName else null,
+        timersColorName = if ("timersColorName" in keys) prefs.timersColorName else null,
+        aiColorName = if ("aiColorName" in keys) prefs.aiColorName else null,
+        tagsColorName = if ("tagsColorName" in keys) prefs.tagsColorName else null,
+        settingsColorName = if ("settingsColorName" in keys) prefs.settingsColorName else null,
+        darkTheme = if ("darkTheme" in keys) prefs.darkTheme else null,
+        autoAlarmEnabled = if ("autoAlarmEnabled" in keys) prefs.autoAlarmEnabled else null,
+        autoAlarmLeadMinutes = if ("autoAlarmLeadMinutes" in keys) prefs.autoAlarmLeadMinutes else null,
+        autoTimerEnabled = if ("autoTimerEnabled" in keys) prefs.autoTimerEnabled else null,
+        earlyAlertEnabled = if ("earlyAlertEnabled" in keys) prefs.earlyAlertEnabled else null
+    )
 
     private fun registerTagAliases(map: MutableMap<String, String>, realId: String, vararg aliases: String) {
         map[realId.lowercase(Locale.US)] = realId

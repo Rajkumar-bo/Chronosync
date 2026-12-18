@@ -31,7 +31,8 @@ interface ChronoDataSource {
         completedDate: String? = null,
         permanent: Boolean? = null,
         tempDurationHours: Long? = null,
-        expiresAtMillis: Long? = null
+        expiresAtMillis: Long? = null,
+        repeatDays: List<Int>? = null
     ): Result<Unit>
     suspend fun swapScheduleOrder(first: ScheduleItem, second: ScheduleItem): Result<Unit>
     suspend fun deleteScheduleItem(scheduleId: String): Result<Unit>

@@ -47,7 +47,8 @@ data class AiActionInstruction(
     val autoTimerEnabled: Boolean? = null,
     val earlyAlertEnabled: Boolean? = null,
     val darkTheme: Boolean? = null,
-    val groupName: String = ""
+    val groupName: String = "",
+    val repeatDays: List<Int>? = null
 )
 
 data class AiCustomizerResult(
@@ -119,14 +120,18 @@ class AiCustomizerService(
                         "autoTimerEnabled" to Schema.boolean(),
                         "earlyAlertEnabled" to Schema.boolean(),
                         "darkTheme" to Schema.boolean(),
-                        "groupName" to Schema.string()
+                        "groupName" to Schema.string(),
+                        "repeatDays" to Schema.array(
+                            description = "Optional ISO weekdays 1=Mon..7=Sun (empty for Every Day).",
+                            items = Schema.integer()
+                        )
                     ),
                     optionalProperties = listOf(
                         "title", "matchTitle", "notes", "tagId", "timeMinutes",
                         "durationMinutes", "durationSeconds", "enabled", "completedToday",
                         "repeatDaily", "sectionKey", "colorName", "permanent", "durationHours",
                         "autoAlarmEnabled", "autoAlarmLeadMinutes", "autoTimerEnabled",
-                        "earlyAlertEnabled", "darkTheme", "groupName"
+                        "earlyAlertEnabled", "darkTheme", "groupName", "repeatDays"
                     )
                 )
             )
@@ -137,8 +142,8 @@ class AiCustomizerService(
         You are ChronoSync AI, a full-control in-app customizer for an Android schedule, alarm, multi-timer, and theme app.
         Return ONLY valid JSON with exact structure: {"reply": "string", "actions": [ ... ]}.
         Action types you can execute directly inside the app:
-        1. ADD_SCHEDULE: title, notes, tagId ('college', 'vacation', 'call_list', or custom tag id/name), timeMinutes (0..1439, e.g. 540=9:00 AM, 810=1:30 PM), durationMinutes (1..1440), enabled, permanent (true/false), durationHours (1..87600 if temporary).
-        2. UPDATE_SCHEDULE: matchTitle (existing schedule title substring), plus any fields to change (title, notes, tagId, timeMinutes, durationMinutes, enabled, completedToday, permanent, durationHours).
+        1. ADD_SCHEDULE: title, notes, tagId ('college', 'vacation', 'call_list', or custom tag id/name), timeMinutes (0..1439, e.g. 540=9:00 AM, 810=1:30 PM), durationMinutes (1..1440), enabled, permanent (true/false), durationHours (1..87600 if temporary), repeatDays (optional array of ISO weekdays 1=Mon..7=Sun; omit or [] for every day).
+        2. UPDATE_SCHEDULE: matchTitle (existing schedule title substring), plus any fields to change (title, notes, tagId, timeMinutes, durationMinutes, enabled, completedToday, permanent, durationHours, repeatDays).
         3. DELETE_SCHEDULE: matchTitle.
         4. DELETE_ALL_SCHEDULES_IN_TAG: tagId ('college', 'vacation', 'call_list', or custom tag name/id).
         5. SET_SECTION_COLOR: sectionKey in [COLLEGE, VACATION, ADD_ITEM, ALARMS, TIMERS, AI, TAGS, SETTINGS], colorName (e.g. Cobalt, Coral, Emerald, Gold, Crimson, Violet, Cyan, Magenta, Slate, Mint, Rose, Midnight Blue).
@@ -978,9 +983,34 @@ class AiCustomizerService(
                 autoTimerEnabled = parseBooleanFlexible(obj, "autoTimerEnabled", "auto_timer_enabled"),
                 earlyAlertEnabled = parseBooleanFlexible(obj, "earlyAlertEnabled", "early_alert_enabled"),
                 darkTheme = darkThemeVal,
-                groupName = firstNonBlankString(obj, "groupName", "group_name", "group")
+                groupName = firstNonBlankString(obj, "groupName", "group_name", "group"),
+                repeatDays = parseRepeatDaysFlexible(obj)
             )
         )
+    }
+
+    private fun parseRepeatDaysFlexible(obj: JSONObject): List<Int>? {
+        val keys = arrayOf("repeatDays", "repeat_days", "daysOfWeek", "days_of_week", "weekdays")
+        for (k in keys) {
+            if (!obj.has(k) || obj.isNull(k)) continue
+            val arr = obj.optJSONArray(k)
+            if (arr != null) {
+                val parsed = mutableListOf<Int>()
+                for (i in 0 until arr.length()) {
+                    val elem = arr.opt(i)
+                    when (elem) {
+                        is Number -> if (elem.toInt() in 1..7) parsed.add(elem.toInt())
+                        is String -> parsed.addAll(parseRepeatDaysText(elem))
+                    }
+                }
+                return normalizeRepeatDays(parsed)
+            }
+            val str = obj.optString(k, "").trim()
+            if (str.isNotEmpty()) {
+                return parseRepeatDaysText(str)
+            }
+        }
+        return null
     }
 
     private fun normalizeActionType(rawType: String, obj: JSONObject): String {
@@ -1202,7 +1232,8 @@ class AiCustomizerService(
             schedules.take(25).forEach { s ->
                 val notePart = if (s.notes.isNotBlank()) " '${s.notes.take(80)}'" else ""
                 val tempPart = if (!s.permanent) " [Temp:${s.remainingLabel()}]" else ""
-                appendLine("  - [${s.tagId}] ${s.title} ${formatTime12h(s.timeMinutes)}(${s.timeMinutes}m) ${s.durationMinutes}m${tempPart}${notePart}")
+                val dayPart = if (s.repeatDays.isNotEmpty()) " (${s.repeatDaysLabel()})" else ""
+                appendLine("  - [${s.tagId}] ${s.title} ${formatTime12h(s.timeMinutes)}(${s.timeMinutes}m) ${s.durationMinutes}m$dayPart${tempPart}${notePart}")
             }
             if (alarms.isNotEmpty()) {
                 appendLine("Alarms(${alarms.size}): ${alarms.take(15).joinToString { "${it.label}@${formatTime12h(it.timeMinutes)}(on=${it.enabled})" }}")

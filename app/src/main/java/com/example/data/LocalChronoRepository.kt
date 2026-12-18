@@ -121,6 +121,7 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                     permanent = draft.permanent,
                     expiresAtMillis = expiresAt,
                     durationHours = safeTempHours,
+                    repeatDays = normalizeRepeatDays(draft.repeatDays),
                     createdAt = now,
                     updatedAt = now
                 )
@@ -161,6 +162,7 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                     permanent = draft.permanent,
                     expiresAtMillis = expiresAt,
                     durationHours = safeTempHours,
+                    repeatDays = normalizeRepeatDays(draft.repeatDays),
                     createdAt = now,
                     updatedAt = now
                 )
@@ -185,7 +187,8 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
         completedDate: String?,
         permanent: Boolean?,
         tempDurationHours: Long?,
-        expiresAtMillis: Long?
+        expiresAtMillis: Long?,
+        repeatDays: List<Int>?
     ): Result<Unit> = writeMutex.withLock {
         runCatching {
             require(scheduleId.isNotBlank()) { "Schedule ID required" }
@@ -224,6 +227,7 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                         permanent = nextPermanent,
                         expiresAtMillis = nextExpiresAt,
                         durationHours = nextDurationHours,
+                        repeatDays = repeatDays?.let(::normalizeRepeatDays) ?: item.repeatDays,
                         updatedAt = now
                     )
                 }
@@ -586,6 +590,15 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                 val list = mutableListOf<ScheduleItem>()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val parsedDays = buildList {
+                        val daysArr = o.optJSONArray("repeatDays")
+                        if (daysArr != null) {
+                            for (d in 0 until daysArr.length()) {
+                                val day = daysArr.optInt(d, -1)
+                                if (day in 1..7) add(day)
+                            }
+                        }
+                    }
                     list.add(
                         ScheduleItem(
                             id = o.optString("id"),
@@ -602,6 +615,7 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                             permanent = o.optBoolean("permanent", true),
                             expiresAtMillis = o.optLong("expiresAtMillis", 0L),
                             durationHours = o.optLong("durationHours", 0L),
+                            repeatDays = normalizeRepeatDays(parsedDays),
                             createdAt = o.optTimestamp("createdAt"),
                             updatedAt = o.optTimestamp("updatedAt")
                         )
@@ -782,6 +796,7 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
                     put("permanent", s.permanent)
                     put("expiresAtMillis", s.expiresAtMillis)
                     put("durationHours", s.durationHours)
+                    put("repeatDays", JSONArray(normalizeRepeatDays(s.repeatDays)))
                     s.createdAt?.let { put("createdAt", it.toDate().time) }
                     s.updatedAt?.let { put("updatedAt", it.toDate().time) }
                 }

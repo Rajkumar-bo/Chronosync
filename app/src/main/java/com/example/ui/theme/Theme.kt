@@ -31,10 +31,12 @@ data class SectionColorScheme(
 )
 
 val LocalSectionColors = staticCompositionLocalOf { SectionColorScheme() }
+val LocalTypographyTheme = staticCompositionLocalOf { AppTypographyTheme.CHRONO_TECH }
 
 object ThemePreferenceCache {
     private const val PREFS_NAME = "chronosync_theme_prefs"
     private const val KEY_DARK_THEME = "dark_theme"
+    private const val KEY_TYPOGRAPHY_THEME = "typography_theme_id"
 
     fun loadDarkTheme(context: Context, fallback: Boolean = true): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -50,6 +52,19 @@ object ThemePreferenceCache {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_DARK_THEME, darkTheme)
+            .apply()
+    }
+
+    fun loadTypographyTheme(context: Context): AppTypographyTheme {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return AppTypographyTheme.fromId(prefs.getString(KEY_TYPOGRAPHY_THEME, null))
+    }
+
+    fun saveTypographyTheme(context: Context, theme: AppTypographyTheme) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_TYPOGRAPHY_THEME, theme.id)
             .apply()
     }
 }
@@ -125,6 +140,7 @@ val ChronoShapes = Shapes(
 fun ChronoSyncTheme(
     darkTheme: Boolean = true,
     sectionColors: SectionColorScheme = SectionColorScheme(),
+    typographyTheme: AppTypographyTheme = AppTypographyTheme.CHRONO_TECH,
     activeAccent: Color = DefaultPrimary,
     content: @Composable () -> Unit
 ) {
@@ -149,10 +165,13 @@ fun ChronoSyncTheme(
         }
     }
 
-    CompositionLocalProvider(LocalSectionColors provides sectionColors) {
+    CompositionLocalProvider(
+        LocalSectionColors provides sectionColors,
+        LocalTypographyTheme provides typographyTheme
+    ) {
         MaterialTheme(
             colorScheme = dynamicScheme,
-            typography = Typography,
+            typography = typographyFor(typographyTheme),
             shapes = ChronoShapes,
             content = content
         )
