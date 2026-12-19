@@ -409,6 +409,7 @@ object GlobalUndoStore {
                     put("permanent", s.permanent)
                     put("durationHours", s.durationHours)
                     put("repeatDays", JSONArray(com.example.data.normalizeRepeatDays(s.repeatDays)))
+                    put("sortOrder", s.sortOrder)
                 }
             )
         }
@@ -442,7 +443,8 @@ object GlobalUndoStore {
                         completedDate = obj.optString("completedDate", ""),
                         permanent = obj.optBoolean("permanent", true),
                         durationHours = obj.optLong("durationHours", 0L),
-                        repeatDays = com.example.data.normalizeRepeatDays(parsedDays)
+                        repeatDays = com.example.data.normalizeRepeatDays(parsedDays),
+                        sortOrder = obj.optLong("sortOrder", -1L)
                     )
                 )
             }

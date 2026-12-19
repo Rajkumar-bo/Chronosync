@@ -291,6 +291,187 @@ fun StreamlinedScheduleHeader(
     }
 }
 
+/**
+ * Synthesizes virtual [CustomTag] entries for any [ScheduleItem.tagId] that is neither built-in
+ * nor present in [customTags], ensuring orphaned schedules can never disappear from the UI.
+ */
+fun extractOrphanScheduleTags(
+    allSchedules: List<ScheduleItem>,
+    customTags: List<CustomTag>,
+    defaultColorName: String = "Magenta"
+): List<CustomTag> {
+    if (allSchedules.isEmpty()) return emptyList()
+    val knownNorms = mutableSetOf<String>()
+    fun norm(raw: String): String = raw.trim().lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]"), "")
+    knownNorms.add(norm(BuiltInTags.COLLEGE))
+    knownNorms.add(norm(BuiltInTags.VACATION))
+    knownNorms.add(norm(BuiltInTags.CALL_LIST))
+    customTags.forEach { tag ->
+        if (tag.id.isNotBlank()) knownNorms.add(norm(tag.id))
+        if (tag.name.isNotBlank()) knownNorms.add(norm(tag.name))
+    }
+
+    val seen = linkedMapOf<String, CustomTag>()
+    val paletteNames = listOf("Magenta", "Cyan", "Amber", "Coral", "Emerald", "Violet")
+    var colorIdx = 0
+    allSchedules.forEach { item ->
+        val rawTag = item.tagId.trim()
+        if (rawTag.isEmpty()) return@forEach
+        val key = norm(rawTag)
+        if (key.isEmpty() || key in knownNorms || key in seen) return@forEach
+        val display = rawTag
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .split(' ')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { word ->
+                word.replaceFirstChar { ch ->
+                    if (ch.isLowerCase()) ch.titlecase(java.util.Locale.US) else ch.toString()
+                }
+            }
+            .ifBlank { rawTag }
+        seen[key] = CustomTag(
+            id = rawTag,
+            name = display,
+            colorName = paletteNames.getOrElse(colorIdx % paletteNames.size) { defaultColorName },
+            permanent = true,
+            sortOrder = (customTags.maxOfOrNull { it.sortOrder } ?: 0L) + 1L + colorIdx
+        )
+        colorIdx++
+    }
+    return seen.values.toList()
+}
+
+/**
+ * Always-visible horizontal section & custom tag strip restored to its previous position right
+ * below the top header so College, Vacation, Call List, custom tags (and any recovered tags)
+ * are always 1 tap away without needing to open the drawer.
+ */
+@Composable
+fun VisibleSectionTagsStrip(
+    selectedTagId: String,
+    customTags: List<CustomTag>,
+    orphanTags: List<CustomTag>,
+    allSchedules: List<ScheduleItem>,
+    isHistorySection: Boolean,
+    runningSessionTagId: String?,
+    hasRunningSession: Boolean,
+    scheduleChangeHistorySize: Int,
+    onSelectTag: (String) -> Unit,
+    onOpenCreateTag: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sectionColors = LocalSectionColors.current
+    val combinedTags = customTags + orphanTags
+
+    fun countForTag(tagId: String): Int =
+        allSchedules.count { ScheduledMultiTimerPlanner.matchesTag(it.tagId, tagId, combinedTags) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val isCollegeRunning = !runningSessionTagId.isNullOrBlank() &&
+            ScheduledMultiTimerPlanner.matchesTag(BuiltInTags.COLLEGE, runningSessionTagId, combinedTags)
+        val collegeCount = countForTag(BuiltInTags.COLLEGE)
+        DrawerTagChip(
+            label = if (collegeCount > 0) "College ($collegeCount)" else "College",
+            icon = Icons.Filled.School,
+            selected = selectedTagId == BuiltInTags.COLLEGE,
+            accentColor = sectionColors.college,
+            isActiveSession = isCollegeRunning,
+            isDimmed = hasRunningSession && !isCollegeRunning,
+            testTagName = "tag_chip_college",
+            onClick = { onSelectTag(BuiltInTags.COLLEGE) }
+        )
+        val isVacationRunning = !runningSessionTagId.isNullOrBlank() &&
+            ScheduledMultiTimerPlanner.matchesTag(BuiltInTags.VACATION, runningSessionTagId, combinedTags)
+        val vacationCount = countForTag(BuiltInTags.VACATION)
+        DrawerTagChip(
+            label = if (vacationCount > 0) "Vacation ($vacationCount)" else "Vacation",
+            icon = Icons.Filled.BeachAccess,
+            selected = selectedTagId == BuiltInTags.VACATION,
+            accentColor = sectionColors.vacation,
+            isActiveSession = isVacationRunning,
+            isDimmed = hasRunningSession && !isVacationRunning,
+            testTagName = "tag_chip_vacation",
+            onClick = { onSelectTag(BuiltInTags.VACATION) }
+        )
+        val isCallListRunning = !runningSessionTagId.isNullOrBlank() &&
+            ScheduledMultiTimerPlanner.matchesTag(BuiltInTags.CALL_LIST, runningSessionTagId, combinedTags)
+        val callCount = countForTag(BuiltInTags.CALL_LIST)
+        DrawerTagChip(
+            label = if (callCount > 0) "Call List ($callCount)" else "Call List",
+            icon = Icons.Filled.Call,
+            selected = selectedTagId == BuiltInTags.CALL_LIST,
+            accentColor = sectionColors.tags,
+            isActiveSession = isCallListRunning,
+            isDimmed = hasRunningSession && !isCallListRunning,
+            testTagName = "tag_chip_call_list",
+            onClick = { onSelectTag(BuiltInTags.CALL_LIST) }
+        )
+        customTags.forEach { tag ->
+            val tagColor = NamedColorPalette.resolve(tag.colorName, sectionColors.tags).color
+            val tagCount = countForTag(tag.id)
+            val suffixParts = buildList {
+                if (tagCount > 0) add("$tagCount")
+                if (!tag.permanent) add(tag.remainingLabel())
+            }
+            val suffix = if (suffixParts.isEmpty()) "" else " (${suffixParts.joinToString(" • ")})"
+            val isTagRunning = !runningSessionTagId.isNullOrBlank() &&
+                ScheduledMultiTimerPlanner.matchesTag(tag.id, runningSessionTagId, combinedTags)
+            DrawerTagChip(
+                label = "${tag.name}$suffix",
+                icon = Icons.Filled.Label,
+                selected = selectedTagId == tag.id,
+                accentColor = tagColor,
+                isActiveSession = isTagRunning,
+                isDimmed = hasRunningSession && !isTagRunning,
+                testTagName = "tag_chip_${tag.id}",
+                onClick = { onSelectTag(tag.id) }
+            )
+        }
+        orphanTags.forEach { tag ->
+            val tagColor = NamedColorPalette.resolve(tag.colorName, sectionColors.tags).color
+            val tagCount = countForTag(tag.id)
+            val isTagRunning = !runningSessionTagId.isNullOrBlank() &&
+                ScheduledMultiTimerPlanner.matchesTag(tag.id, runningSessionTagId, combinedTags)
+            DrawerTagChip(
+                label = if (tagCount > 0) "${tag.name} ($tagCount)" else tag.name,
+                icon = Icons.Filled.Label,
+                selected = ScheduledMultiTimerPlanner.matchesTag(selectedTagId, tag.id, combinedTags),
+                accentColor = tagColor,
+                isActiveSession = isTagRunning,
+                isDimmed = hasRunningSession && !isTagRunning,
+                testTagName = "tag_chip_recovered_${tag.id}",
+                onClick = { onSelectTag(tag.id) }
+            )
+        }
+        DrawerTagChip(
+            label = if (scheduleChangeHistorySize > 0) "History ($scheduleChangeHistorySize)" else "History",
+            icon = Icons.Filled.History,
+            selected = isHistorySection,
+            accentColor = sectionColors.tags,
+            testTagName = "tag_chip_macro_history",
+            onClick = { onSelectTag(SCHEDULE_HISTORY_SECTION_ID) }
+        )
+        FilterChip(
+            selected = false,
+            onClick = onOpenCreateTag,
+            label = { Text("+ Tag") },
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("add_custom_tag_chip")
+        )
+    }
+}
+
 @Composable
 fun WeeklyDayFilterStrip(
     selectedDayIso: Int?,
@@ -578,7 +759,7 @@ fun StreamlinedHeaderDrawer(
                         accentColor = sectionColors.college,
                         isActiveSession = isCollegeRunning,
                         isDimmed = hasRunningSession && !isCollegeRunning,
-                        testTagName = "tag_chip_college",
+                        testTagName = "drawer_tag_chip_college",
                         onClick = { onSelectTag(BuiltInTags.COLLEGE) }
                     )
                     val isVacationRunning = !runningSessionTagId.isNullOrBlank() &&
@@ -590,7 +771,7 @@ fun StreamlinedHeaderDrawer(
                         accentColor = sectionColors.vacation,
                         isActiveSession = isVacationRunning,
                         isDimmed = hasRunningSession && !isVacationRunning,
-                        testTagName = "tag_chip_vacation",
+                        testTagName = "drawer_tag_chip_vacation",
                         onClick = { onSelectTag(BuiltInTags.VACATION) }
                     )
                     val isCallListRunning = !runningSessionTagId.isNullOrBlank() &&
@@ -602,7 +783,7 @@ fun StreamlinedHeaderDrawer(
                         accentColor = sectionColors.tags,
                         isActiveSession = isCallListRunning,
                         isDimmed = hasRunningSession && !isCallListRunning,
-                        testTagName = "tag_chip_call_list",
+                        testTagName = "drawer_tag_chip_call_list",
                         onClick = { onSelectTag(BuiltInTags.CALL_LIST) }
                     )
                     customTags.forEach { tag ->
@@ -617,7 +798,7 @@ fun StreamlinedHeaderDrawer(
                             accentColor = tagColor,
                             isActiveSession = isTagRunning,
                             isDimmed = hasRunningSession && !isTagRunning,
-                            testTagName = "tag_chip_${tag.id}",
+                            testTagName = "drawer_tag_chip_${tag.id}",
                             onClick = { onSelectTag(tag.id) }
                         )
                     }
@@ -626,7 +807,7 @@ fun StreamlinedHeaderDrawer(
                         icon = Icons.Filled.History,
                         selected = isHistorySection,
                         accentColor = sectionColors.tags,
-                        testTagName = "tag_chip_macro_history",
+                        testTagName = "drawer_tag_chip_macro_history",
                         onClick = { onSelectTag(SCHEDULE_HISTORY_SECTION_ID) }
                     )
                     FilterChip(
@@ -635,7 +816,7 @@ fun StreamlinedHeaderDrawer(
                         label = { Text("+ Tag") },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .testTag("add_custom_tag_chip")
+                            .testTag("drawer_add_custom_tag_chip")
                     )
                 }
 

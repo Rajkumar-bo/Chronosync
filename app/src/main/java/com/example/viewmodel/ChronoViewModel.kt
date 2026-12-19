@@ -1570,7 +1570,10 @@ class ChronoViewModel(
     }
 
     fun deleteAllSchedulesForTag(tagId: String, tagName: String) {
-        val items = currentSchedules().filter { it.tagId == tagId }
+        val tags = currentCustomTags()
+        val items = currentSchedules().filter {
+            it.tagId == tagId || ScheduledMultiTimerPlanner.matchesTag(it.tagId, tagId, tags)
+        }
         if (items.isEmpty()) {
             postNotice("No items in $tagName to delete")
             return
@@ -1670,6 +1673,7 @@ class ChronoViewModel(
                     enabled = snap.enabled,
                     autoAlarm = snap.autoAlarm,
                     autoTimer = snap.autoTimer,
+                    sortOrder = snap.sortOrder.takeIf { it >= 0L },
                     completedDate = snap.completedDate,
                     permanent = snap.permanent,
                     tempDurationHours = if (snap.durationHours > 0L) snap.durationHours else 24L,
@@ -1696,10 +1700,11 @@ class ChronoViewModel(
 
             var nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1L) + 1L
             plan.itemsToRecreate.forEach { snap ->
-                val res = repository.addScheduleItem(snap.toDraft(), nextOrder++)
+                val targetOrder = if (snap.sortOrder >= 0L) snap.sortOrder else nextOrder++
+                val res = repository.addScheduleItem(snap.toDraft(), targetOrder)
                 res.onSuccess { newId ->
                     affectedCount++
-                    restoredSnapshots.add(snap.copy(id = newId))
+                    restoredSnapshots.add(snap.copy(id = newId, sortOrder = targetOrder))
                 }
             }
 

@@ -311,7 +311,10 @@ object ChronoSpringSpecs {
 fun ThreeDAmbientStage(
     accentColor: Color,
     darkTheme: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    particleController: ParticleInteractionController? = null,
+    secondaryAccentColor: Color? = null,
+    highlightColor: Color? = null
 ) {
     val enabled = LocalThreeDEnabled.current
     val baseBg = MaterialTheme.colorScheme.background
@@ -320,11 +323,20 @@ fun ThreeDAmbientStage(
         animationSpec = tween(durationMillis = 550),
         label = "ambient_3d_accent"
     )
+    val resolvedSecondary = secondaryAccentColor ?: if (darkTheme) Color(0xFF06B6D4) else smoothAccent
+    val smoothSecondary by animateColorAsState(
+        targetValue = resolvedSecondary,
+        animationSpec = tween(durationMillis = 550),
+        label = "ambient_3d_secondary"
+    )
+    val resolvedHighlight = highlightColor ?: if (darkTheme) Color(0xFFE0F2FE) else Color.White
 
     if (!enabled) {
         Box(modifier = modifier.background(baseBg))
         return
     }
+
+    val tilt by rememberDeviceTiltState(enabled = enabled)
 
     val infiniteTransition = rememberInfiniteTransition(label = "three_d_stage")
     val phase by infiniteTransition.animateFloat(
@@ -346,101 +358,113 @@ fun ThreeDAmbientStage(
         label = "stage_grid_scroll"
     )
 
-    Canvas(modifier = modifier.background(baseBg)) {
-        val w = size.width
-        val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
+    Box(modifier = modifier.background(baseBg)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) return@Canvas
 
-        // Soft vertical atmospheric backdrop
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = if (darkTheme) {
-                    listOf(
-                        baseBg,
-                        smoothAccent.copy(alpha = 0.08f),
-                        baseBg
-                    )
-                } else {
-                    listOf(
-                        baseBg,
-                        smoothAccent.copy(alpha = 0.06f),
-                        baseBg
-                    )
-                }
+            // Soft vertical atmospheric backdrop
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = if (darkTheme) {
+                        listOf(
+                            baseBg,
+                            smoothAccent.copy(alpha = 0.08f),
+                            baseBg
+                        )
+                    } else {
+                        listOf(
+                            baseBg,
+                            smoothAccent.copy(alpha = 0.06f),
+                            baseBg
+                        )
+                    }
+                )
             )
-        )
 
-        // Floating volumetric 3D orb #1 (upper right)
-        val orb1Center = Offset(
-            x = w * (0.78f + 0.10f * cos(phase)),
-            y = h * (0.16f + 0.05f * sin(phase * 1.2f))
-        )
-        val orb1Radius = w * 0.56f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    smoothAccent.copy(alpha = if (darkTheme) 0.20f else 0.14f),
-                    smoothAccent.copy(alpha = if (darkTheme) 0.06f else 0.04f),
-                    Color.Transparent
-                ),
-                center = orb1Center,
-                radius = orb1Radius
-            ),
-            radius = orb1Radius,
-            center = orb1Center
-        )
-
-        // Floating volumetric 3D orb #2 (lower left)
-        val orb2Center = Offset(
-            x = w * (0.20f + 0.11f * sin(phase * 0.9f)),
-            y = h * (0.76f + 0.06f * cos(phase))
-        )
-        val orb2Radius = w * 0.62f
-        val secondaryTint = if (darkTheme) Color(0xFF06B6D4) else smoothAccent
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    secondaryTint.copy(alpha = if (darkTheme) 0.15f else 0.10f),
-                    Color.Transparent
-                ),
-                center = orb2Center,
-                radius = orb2Radius
-            ),
-            radius = orb2Radius,
-            center = orb2Center
-        )
-
-        // Subtle 3D perspective floor plane near bottom edge for spatial depth
-        val horizonY = h * 0.72f
-        val vanishX = w * 0.5f
-        val gridAlpha = if (darkTheme) 0.09f else 0.07f
-        val lineColor = smoothAccent.copy(alpha = gridAlpha)
-
-        // Perspective radiating rays
-        val rayCount = 8
-        for (i in -rayCount / 2..rayCount / 2) {
-            val spread = (i.toFloat() / (rayCount / 2f)) * w * 1.15f
-            drawLine(
-                color = lineColor,
-                start = Offset(vanishX + spread * 0.16f, horizonY),
-                end = Offset(vanishX + spread, h),
-                strokeWidth = 1.dp.toPx()
+            // Floating volumetric 3D orb #1 (upper right) with subtle tilt parallax
+            val orb1Center = Offset(
+                x = w * (0.78f + 0.10f * cos(phase) + tilt.x * 0.055f),
+                y = h * (0.16f + 0.05f * sin(phase * 1.2f) + tilt.y * 0.045f)
             )
+            val orb1Radius = w * 0.56f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        smoothAccent.copy(alpha = if (darkTheme) 0.20f else 0.14f),
+                        smoothAccent.copy(alpha = if (darkTheme) 0.06f else 0.04f),
+                        Color.Transparent
+                    ),
+                    center = orb1Center,
+                    radius = orb1Radius
+                ),
+                radius = orb1Radius,
+                center = orb1Center
+            )
+
+            // Floating volumetric 3D orb #2 (lower left) with opposing parallax
+            val orb2Center = Offset(
+                x = w * (0.20f + 0.11f * sin(phase * 0.9f) - tilt.x * 0.042f),
+                y = h * (0.76f + 0.06f * cos(phase) - tilt.y * 0.036f)
+            )
+            val orb2Radius = w * 0.62f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        smoothSecondary.copy(alpha = if (darkTheme) 0.16f else 0.10f),
+                        Color.Transparent
+                    ),
+                    center = orb2Center,
+                    radius = orb2Radius
+                ),
+                radius = orb2Radius,
+                center = orb2Center
+            )
+
+            // Subtle 3D perspective floor plane near bottom edge reacting smoothly to tilt
+            val horizonY = h * (0.72f + tilt.y * 0.035f)
+            val vanishX = w * (0.5f + tilt.x * 0.06f)
+            val gridAlpha = if (darkTheme) 0.09f else 0.07f
+            val lineColor = smoothAccent.copy(alpha = gridAlpha)
+
+            // Perspective radiating rays
+            val rayCount = 8
+            for (i in -rayCount / 2..rayCount / 2) {
+                val spread = (i.toFloat() / (rayCount / 2f)) * w * 1.15f
+                drawLine(
+                    color = lineColor,
+                    start = Offset(vanishX + spread * 0.16f, horizonY),
+                    end = Offset(vanishX + spread, h),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            // Animated horizontal depth parallels receding toward the horizon
+            val depthSteps = 6
+            for (step in 0 until depthSteps) {
+                val t = ((step.toFloat() + gridScroll) / depthSteps.toFloat()).coerceIn(0f, 1f)
+                val easedT = t * t
+                val y = horizonY + (h - horizonY) * easedT
+                drawLine(
+                    color = smoothAccent.copy(alpha = gridAlpha * easedT),
+                    start = Offset(0f, y),
+                    end = Offset(w, y),
+                    strokeWidth = (0.8f + easedT * 0.8f).dp.toPx()
+                )
+            }
         }
 
-        // Animated horizontal depth parallels receding toward the horizon
-        val depthSteps = 6
-        for (step in 0 until depthSteps) {
-            val t = ((step.toFloat() + gridScroll) / depthSteps.toFloat()).coerceIn(0f, 1f)
-            val easedT = t * t
-            val y = horizonY + (h - horizonY) * easedT
-            drawLine(
-                color = smoothAccent.copy(alpha = gridAlpha * easedT),
-                start = Offset(0f, y),
-                end = Offset(w, y),
-                strokeWidth = (0.8f + easedT * 0.8f).dp.toPx()
-            )
-        }
+        // Interactive floating 3D particle layer reacting to both touch & hardware tilt gestures
+        ThreeDInteractiveParticleLayer(
+            primaryColor = smoothAccent,
+            secondaryColor = smoothSecondary,
+            highlightColor = resolvedHighlight,
+            darkTheme = darkTheme,
+            controller = particleController,
+            tilt = tilt,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 

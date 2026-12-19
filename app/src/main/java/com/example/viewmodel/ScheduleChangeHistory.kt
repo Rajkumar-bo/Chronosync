@@ -38,7 +38,8 @@ data class ScheduleSnapshotRecord(
     val completedDate: String = "",
     val permanent: Boolean = true,
     val durationHours: Long = 0L,
-    val repeatDays: List<Int> = emptyList()
+    val repeatDays: List<Int> = emptyList(),
+    val sortOrder: Long = -1L
 ) {
     fun toDraft(): ScheduleDraft = ScheduleDraft(
         title = title.ifBlank { "Scheduled Class" },
@@ -68,7 +69,8 @@ data class ScheduleSnapshotRecord(
             completedDate = item.completedDate,
             permanent = item.permanent,
             durationHours = item.durationHours,
-            repeatDays = com.example.data.normalizeRepeatDays(item.repeatDays)
+            repeatDays = com.example.data.normalizeRepeatDays(item.repeatDays),
+            sortOrder = item.sortOrder
         )
 
         fun fromDraft(draft: ScheduleDraft, id: String = ""): ScheduleSnapshotRecord = ScheduleSnapshotRecord(
@@ -314,6 +316,7 @@ object ScheduleChangeHistoryStore {
                     put("permanent", s.permanent)
                     put("durationHours", s.durationHours)
                     put("repeatDays", JSONArray(com.example.data.normalizeRepeatDays(s.repeatDays)))
+                    put("sortOrder", s.sortOrder)
                 }
             )
         }
@@ -348,7 +351,8 @@ object ScheduleChangeHistoryStore {
                         completedDate = obj.optString("completedDate", ""),
                         permanent = obj.optBoolean("permanent", true),
                         durationHours = obj.optLong("durationHours", 0L),
-                        repeatDays = com.example.data.normalizeRepeatDays(parsedDays)
+                        repeatDays = com.example.data.normalizeRepeatDays(parsedDays),
+                        sortOrder = obj.optLong("sortOrder", -1L)
                     )
                 )
             }

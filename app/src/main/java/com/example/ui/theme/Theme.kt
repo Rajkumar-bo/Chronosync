@@ -37,6 +37,7 @@ object ThemePreferenceCache {
     private const val PREFS_NAME = "chronosync_theme_prefs"
     private const val KEY_DARK_THEME = "dark_theme"
     private const val KEY_TYPOGRAPHY_THEME = "typography_theme_id"
+    private const val KEY_ACTIVE_CARD_THEME = "active_card_theme_id"
 
     fun loadDarkTheme(context: Context, fallback: Boolean = true): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -65,6 +66,19 @@ object ThemePreferenceCache {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_TYPOGRAPHY_THEME, theme.id)
+            .apply()
+    }
+
+    fun loadActiveCardTheme(context: Context): ActiveCardThemePreset {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return ActiveCardThemePreset.fromId(prefs.getString(KEY_ACTIVE_CARD_THEME, null))
+    }
+
+    fun saveActiveCardTheme(context: Context, preset: ActiveCardThemePreset) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ACTIVE_CARD_THEME, preset.id)
             .apply()
     }
 }
@@ -142,6 +156,7 @@ fun ChronoSyncTheme(
     sectionColors: SectionColorScheme = SectionColorScheme(),
     typographyTheme: AppTypographyTheme = AppTypographyTheme.CHRONO_TECH,
     activeAccent: Color = DefaultPrimary,
+    activeCardTheme: ActiveCardThemePreset = ActiveCardThemePreset.DEFAULT_VOLUMETRIC,
     content: @Composable () -> Unit
 ) {
     val baseScheme = if (darkTheme) ChronoDarkColorScheme else ChronoLightColorScheme
@@ -167,7 +182,8 @@ fun ChronoSyncTheme(
 
     CompositionLocalProvider(
         LocalSectionColors provides sectionColors,
-        LocalTypographyTheme provides typographyTheme
+        LocalTypographyTheme provides typographyTheme,
+        LocalActiveCardTheme provides activeCardTheme
     ) {
         MaterialTheme(
             colorScheme = dynamicScheme,

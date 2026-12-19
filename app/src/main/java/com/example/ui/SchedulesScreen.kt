@@ -114,6 +114,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -136,8 +137,10 @@ import com.example.data.formatTime12h
 import com.example.data.normalizeRepeatDays
 import com.example.data.todayWeekdayIso
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalActiveCardTheme
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
+import com.example.ui.theme.activeScheduleCardMaterial
 import com.example.viewmodel.AiConflictResolutionOption
 import com.example.viewmodel.ConflictResolutionUiState
 import com.example.viewmodel.PomodoroPreset
@@ -224,19 +227,30 @@ fun SchedulesScreen(
     val haptics = rememberChronoHaptics()
     val customTags = (customTagsState as? UiState.Success)?.data.orEmpty()
     val allSchedules = (schedulesState as? UiState.Success)?.data.orEmpty()
+    val orphanTags = remember(allSchedules, customTags) {
+        extractOrphanScheduleTags(allSchedules, customTags)
+    }
+    val allVisibleCustomTags = remember(customTags, orphanTags) {
+        customTags + orphanTags
+    }
     val isHistorySection = selectedTagId == SCHEDULE_HISTORY_SECTION_ID
 
     val activeTagObj = if (isHistorySection) null else customTags.firstOrNull { it.id == selectedTagId }
+    val activeOrphanTagObj = if (isHistorySection || activeTagObj != null) null else {
+        orphanTags.firstOrNull {
+            ScheduledMultiTimerPlanner.matchesTag(selectedTagId, it.id, allVisibleCustomTags)
+        }
+    }
     val activeTagName = if (isHistorySection) {
         "Macro History"
     } else {
-        BuiltInTags.displayName(selectedTagId, customTags)
+        BuiltInTags.displayName(selectedTagId, allVisibleCustomTags)
     }
     val hasRunningSession = !runningSessionTagId.isNullOrBlank()
-    val isViewingActiveSessionTag = remember(runningSessionTagId, selectedTagId, customTags, isHistorySection) {
+    val isViewingActiveSessionTag = remember(runningSessionTagId, selectedTagId, allVisibleCustomTags, isHistorySection) {
         !isHistorySection &&
             !runningSessionTagId.isNullOrBlank() &&
-            ScheduledMultiTimerPlanner.matchesTag(selectedTagId, runningSessionTagId, customTags)
+            ScheduledMultiTimerPlanner.matchesTag(selectedTagId, runningSessionTagId, allVisibleCustomTags)
     }
     val isViewingInactiveTag = !isHistorySection && hasRunningSession && !isViewingActiveSessionTag
     val runningSessionTagName = remember(runningSessionTagId, customTags) {
@@ -249,7 +263,7 @@ fun SchedulesScreen(
         BuiltInTags.COLLEGE -> sectionColors.college
         BuiltInTags.VACATION -> sectionColors.vacation
         BuiltInTags.CALL_LIST, SCHEDULE_HISTORY_SECTION_ID -> sectionColors.tags
-        else -> activeTagObj?.let { NamedColorPalette.resolve(it.colorName, sectionColors.tags).color }
+        else -> (activeTagObj ?: activeOrphanTagObj)?.let { NamedColorPalette.resolve(it.colorName, sectionColors.tags).color }
             ?: sectionColors.tags
     }
     val activeSectionColor by animateColorAsState(
@@ -260,19 +274,14 @@ fun SchedulesScreen(
     val onActiveColor = NamedColorPalette.onColorFor(targetSectionColor)
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val todayIso = remember { todayWeekdayIso() }
-    var selectedDayIso by rememberSaveable { mutableStateOf<Int?>(todayIso) }
-    val filteredItems = remember(allSchedules, selectedTagId, activeTagObj, isHistorySection) {
+    var selectedDayIso by rememberSaveable { mutableStateOf<Int?>(null) }
+    val filteredItems = remember(allSchedules, selectedTagId, allVisibleCustomTags, isHistorySection) {
         if (isHistorySection) {
             emptyList()
         } else {
-            val activeNameNorm = activeTagObj?.name?.trim()?.lowercase(Locale.US)?.replace(Regex("[^a-z0-9]"), "").orEmpty()
             allSchedules.filter { item ->
                 item.tagId == selectedTagId ||
-                    (activeTagObj != null && (
-                        item.tagId.equals(activeTagObj.name.trim(), ignoreCase = true) ||
-                            (activeNameNorm.isNotEmpty() &&
-                                item.tagId.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "") == activeNameNorm)
-                        ))
+                    ScheduledMultiTimerPlanner.matchesTag(item.tagId, selectedTagId, allVisibleCustomTags)
             }
         }
     }
@@ -295,9 +304,9 @@ fun SchedulesScreen(
         val targetDay = selectedDayIso ?: todayIso
         allSchedules.filter { it.runsOnDay(targetDay) }.ifEmpty { allSchedules }
     }
-    val sectionOrderList = remember(customTags) {
+    val sectionOrderList = remember(allVisibleCustomTags) {
         listOf(BuiltInTags.COLLEGE, BuiltInTags.VACATION, BuiltInTags.CALL_LIST) +
-            customTags.map { it.id } +
+            allVisibleCustomTags.map { it.id } +
             listOf(SCHEDULE_HISTORY_SECTION_ID)
     }
 
@@ -381,7 +390,27 @@ fun SchedulesScreen(
             undoCount = undoCount
         )
 
-        // Day-by-Day Interactive Filter Strip (All + Mon..Sun, defaulting to today)
+        // Always-Visible 3D Section & Custom Tag Strip (includes recovered orphaned tags)
+        VisibleSectionTagsStrip(
+            selectedTagId = selectedTagId,
+            customTags = customTags,
+            orphanTags = orphanTags,
+            allSchedules = allSchedules,
+            isHistorySection = isHistorySection,
+            runningSessionTagId = runningSessionTagId,
+            hasRunningSession = hasRunningSession,
+            scheduleChangeHistorySize = scheduleChangeHistory.size,
+            onSelectTag = { tag ->
+                haptics.tick()
+                onSelectTag(tag)
+            },
+            onOpenCreateTag = {
+                haptics.tick()
+                showCreateTagSheet = true
+            }
+        )
+
+        // Day-by-Day Interactive Filter Strip (All + Mon..Sun, defaulting to All Days)
         if (!isHistorySection) {
             WeeklyDayFilterStrip(
                 selectedDayIso = selectedDayIso,
@@ -395,13 +424,63 @@ fun SchedulesScreen(
             )
         }
 
+        // One-tap recovery bar when viewing schedules whose tag record was removed/missing
+        if (activeOrphanTagObj != null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = activeSectionColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, activeSectionColor.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("recovered_tag_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Recovered \"${activeOrphanTagObj.name}\" tag (${filteredItems.size} item${if (filteredItems.size == 1) "" else "s"})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = activeSectionColor,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.confirm()
+                            onCreateCustomTag(
+                                activeOrphanTagObj.name,
+                                activeOrphanTagObj.colorName,
+                                true,
+                                0L
+                            )
+                        },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = activeSectionColor,
+                            contentColor = NamedColorPalette.onColorFor(activeSectionColor)
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("restore_recovered_tag_button")
+                    ) {
+                        Text("Restore Tag", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
         // Collapsible Streamlined Header Drawer (Search, Tags, Multi-Add, Shift, Undo, AI Theme)
         StreamlinedHeaderDrawer(
             visible = isScheduleBarExpanded,
             selectedTagId = selectedTagId,
             activeTagName = activeTagName,
             activeTagObj = activeTagObj,
-            customTags = customTags,
+            customTags = allVisibleCustomTags,
             activeSectionColor = activeSectionColor,
             isHistorySection = isHistorySection,
             runningSessionTagId = runningSessionTagId,
@@ -1386,6 +1465,25 @@ private fun ScheduleItemCard(
 ) {
     val completedToday = item.isCompletedToday()
     val completedGreen = Color(0xFF10B981)
+    val activeCardTheme = LocalActiveCardTheme.current
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val useCustomCardTheme = !isDimmedInactive && item.enabled && !isSelected && activeCardTheme.isCustomMaterial
+    val cardTextColor = if (useCustomCardTheme) activeCardTheme.readableTextColor(isDarkSurface) else MaterialTheme.colorScheme.onSurface
+    val cardMutedColor = if (useCustomCardTheme) activeCardTheme.mutedTextColor(isDarkSurface) else MaterialTheme.colorScheme.onSurfaceVariant
+    val isLightCardText = cardTextColor.luminance() > 0.5f
+    val themeAccent = if (useCustomCardTheme) activeCardTheme.primaryAccent(isDarkSurface) else accentColor
+    val pillBgColor = when {
+        isDimmedInactive -> MaterialTheme.colorScheme.surfaceVariant
+        useCustomCardTheme && isLightCardText -> Color.White.copy(alpha = 0.16f)
+        useCustomCardTheme -> Color.Black.copy(alpha = 0.08f)
+        else -> accentColor.copy(alpha = 0.16f)
+    }
+    val actionChipBg = when {
+        useCustomCardTheme && isLightCardText -> Color.White.copy(alpha = 0.14f)
+        useCustomCardTheme -> Color.Black.copy(alpha = 0.08f)
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+
     val cardAlpha = when {
         isSelected -> 1f
         isDimmedInactive && !item.enabled -> 0.34f
@@ -1393,7 +1491,16 @@ private fun ScheduleItemCard(
         !item.enabled -> 0.62f
         else -> 1f
     }
-    val effectiveAccent = if (isDimmedInactive) MaterialTheme.colorScheme.onSurfaceVariant else accentColor
+    val effectiveAccent = when {
+        isDimmedInactive -> MaterialTheme.colorScheme.onSurfaceVariant
+        useCustomCardTheme -> themeAccent
+        else -> accentColor
+    }
+    val highlightTextAccent = when {
+        isDimmedInactive -> MaterialTheme.colorScheme.onSurfaceVariant
+        useCustomCardTheme -> cardTextColor
+        else -> accentColor
+    }
 
     Card(
         modifier = modifier
@@ -1402,32 +1509,46 @@ private fun ScheduleItemCard(
             .threeDDepthCard(
                 accentColor = when {
                     isSelected -> MaterialTheme.colorScheme.error
+                    useCustomCardTheme -> themeAccent
                     isRunningNow -> completedGreen
                     completedToday -> completedGreen
                     else -> effectiveAccent
                 },
                 cornerRadius = 20.dp,
-                elevation = if (isRunningNow) 14.dp else 9.dp,
+                elevation = if (isRunningNow) 15.dp else if (useCustomCardTheme) 12.dp else 9.dp,
                 floating = isRunningNow,
-                specularSweep = isRunningNow
+                specularSweep = isRunningNow && !useCustomCardTheme
             )
-            .border(
-                width = when {
-                    isSelected -> 2.dp
-                    overlapMinutes > 0L -> 1.5.dp
-                    isRunningNow -> 1.5.dp
-                    else -> 1.dp
-                },
-                color = when {
-                    isSelected -> MaterialTheme.colorScheme.error
-                    overlapMinutes > 0L -> MaterialTheme.colorScheme.error.copy(alpha = 0.72f)
-                    isDimmedInactive -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    isRunningNow -> completedGreen
-                    completedToday -> completedGreen.copy(alpha = 0.5f)
-                    item.enabled -> accentColor.copy(alpha = 0.35f)
-                    else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-                },
-                shape = RoundedCornerShape(20.dp)
+            .activeScheduleCardMaterial(
+                preset = activeCardTheme,
+                isActive = useCustomCardTheme,
+                darkTheme = isDarkSurface,
+                cornerRadius = 20.dp,
+                animateSheen = isRunningNow || item.enabled
+            )
+            .then(
+                if (useCustomCardTheme && overlapMinutes == 0L) {
+                    Modifier
+                } else {
+                    Modifier.border(
+                        width = when {
+                            isSelected -> 2.dp
+                            overlapMinutes > 0L -> 1.8.dp
+                            isRunningNow -> 1.5.dp
+                            else -> 1.dp
+                        },
+                        color = when {
+                            isSelected -> MaterialTheme.colorScheme.error
+                            overlapMinutes > 0L -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+                            isDimmedInactive -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            isRunningNow -> completedGreen
+                            completedToday -> completedGreen.copy(alpha = 0.5f)
+                            item.enabled -> accentColor.copy(alpha = 0.35f)
+                            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                        },
+                        shape = RoundedCornerShape(20.dp)
+                    )
+                }
             )
             .then(
                 if (selectionMode) {
@@ -1438,11 +1559,12 @@ private fun ScheduleItemCard(
             ),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
+            containerColor = when {
+                isSelected -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
+                useCustomCardTheme -> Color.Transparent
+                else -> MaterialTheme.colorScheme.surface
+            },
+            contentColor = cardTextColor
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -1465,9 +1587,17 @@ private fun ScheduleItemCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isDimmedInactive) MaterialTheme.colorScheme.surfaceVariant
-                                else accentColor.copy(alpha = 0.16f)
+                            .background(pillBgColor)
+                            .then(
+                                if (useCustomCardTheme) {
+                                    Modifier.border(
+                                        0.8.dp,
+                                        themeAccent.copy(alpha = 0.55f),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                } else {
+                                    Modifier
+                                }
                             )
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
@@ -1476,7 +1606,7 @@ private fun ScheduleItemCard(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.labelLarge,
-                            color = effectiveAccent
+                            color = highlightTextAccent
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1484,7 +1614,7 @@ private fun ScheduleItemCard(
                         text = "${item.durationMinutes}m",
                         fontFamily = JetBrainsMonoFontFamily,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = cardMutedColor
                     )
                     if (overlapMinutes > 0L) {
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1561,15 +1691,15 @@ private fun ScheduleItemCard(
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = accentColor.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                            color = pillBgColor,
+                            border = BorderStroke(1.dp, effectiveAccent.copy(alpha = 0.40f)),
                             modifier = Modifier.testTag("schedule_repeat_badge_${item.id}")
                         ) {
                             Text(
                                 text = item.repeatDaysLabel(),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = effectiveAccent,
+                                color = highlightTextAccent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -1606,8 +1736,8 @@ private fun ScheduleItemCard(
                     onCheckedChange = { onToggleEnabled() },
                     modifier = Modifier.testTag("toggle_schedule_${item.id}"),
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = NamedColorPalette.onColorFor(accentColor),
-                        checkedTrackColor = accentColor
+                        checkedThumbColor = NamedColorPalette.onColorFor(effectiveAccent),
+                        checkedTrackColor = effectiveAccent
                     )
                 )
             }
@@ -1625,7 +1755,7 @@ private fun ScheduleItemCard(
                     Icon(
                         imageVector = if (completedToday) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                         contentDescription = if (completedToday) "Mark task incomplete for today" else "Mark task completed for today",
-                        tint = if (completedToday) completedGreen else accentColor,
+                        tint = if (completedToday) completedGreen else highlightTextAccent,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1633,9 +1763,9 @@ private fun ScheduleItemCard(
                     Text(
                         text = item.title,
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (useCustomCardTheme) FontWeight.SemiBold else FontWeight.Medium,
                         textDecoration = if (completedToday) TextDecoration.LineThrough else TextDecoration.None,
-                        color = if (completedToday) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.onSurface
+                        color = if (completedToday) cardMutedColor else cardTextColor
                     )
 
                     if (item.notes.isNotBlank()) {
@@ -1643,7 +1773,7 @@ private fun ScheduleItemCard(
                         Text(
                             text = item.notes,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = cardMutedColor
                         )
                     }
                 }
@@ -1661,7 +1791,7 @@ private fun ScheduleItemCard(
                     Surface(
                         onClick = onSetAlarm,
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = actionChipBg,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("set_alarm_from_${item.id}")
@@ -1674,17 +1804,17 @@ private fun ScheduleItemCard(
                                 imageVector = Icons.Filled.AlarmAdd,
                                 contentDescription = "Set alarm from schedule",
                                 modifier = Modifier.size(16.dp),
-                                tint = accentColor
+                                tint = highlightTextAccent
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Alarm", style = MaterialTheme.typography.labelMedium)
+                            Text("Alarm", style = MaterialTheme.typography.labelMedium, color = cardTextColor)
                         }
                     }
 
                     Surface(
                         onClick = onSetTimer,
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = actionChipBg,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("set_timer_from_${item.id}")
@@ -1697,19 +1827,18 @@ private fun ScheduleItemCard(
                                 imageVector = Icons.Filled.Timer,
                                 contentDescription = "Start timer from schedule",
                                 modifier = Modifier.size(16.dp),
-                                tint = accentColor
+                                tint = highlightTextAccent
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Timer", style = MaterialTheme.typography.labelMedium)
+                            Text("Timer", style = MaterialTheme.typography.labelMedium, color = cardTextColor)
                         }
                     }
 
                     Surface(
                         onClick = onStartPomodoro,
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isPomodoroLinked) accentColor.copy(alpha = 0.22f)
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                        border = if (isPomodoroLinked) BorderStroke(1.dp, accentColor) else null,
+                        color = if (isPomodoroLinked) effectiveAccent.copy(alpha = 0.28f) else actionChipBg,
+                        border = if (isPomodoroLinked) BorderStroke(1.dp, effectiveAccent) else null,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("focus_pomodoro_${item.id}")
@@ -1722,13 +1851,13 @@ private fun ScheduleItemCard(
                                 imageVector = Icons.Filled.SelfImprovement,
                                 contentDescription = "Start Pomodoro focus session for ${item.title}",
                                 modifier = Modifier.size(16.dp),
-                                tint = accentColor
+                                tint = highlightTextAccent
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = if (isPomodoroLinked) "Focused" else "Focus",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (isPomodoroLinked) accentColor else MaterialTheme.colorScheme.onSurface
+                                color = if (isPomodoroLinked) highlightTextAccent else cardTextColor
                             )
                         }
                     }
@@ -1739,6 +1868,7 @@ private fun ScheduleItemCard(
                         Icon(
                             imageVector = Icons.Filled.ArrowUpward,
                             contentDescription = "Move up",
+                            tint = if (canMoveUp) cardTextColor else cardMutedColor.copy(alpha = 0.4f),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1746,6 +1876,7 @@ private fun ScheduleItemCard(
                         Icon(
                             imageVector = Icons.Filled.ArrowDownward,
                             contentDescription = "Move down",
+                            tint = if (canMoveDown) cardTextColor else cardMutedColor.copy(alpha = 0.4f),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1753,6 +1884,7 @@ private fun ScheduleItemCard(
                         Icon(
                             imageVector = Icons.Filled.Edit,
                             contentDescription = "Edit schedule item",
+                            tint = cardTextColor,
                             modifier = Modifier.size(18.dp)
                         )
                     }

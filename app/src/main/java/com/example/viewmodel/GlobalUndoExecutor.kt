@@ -123,6 +123,7 @@ object GlobalUndoExecutor {
                     enabled = beforeSnap.enabled,
                     autoAlarm = beforeSnap.autoAlarm,
                     autoTimer = beforeSnap.autoTimer,
+                    sortOrder = beforeSnap.sortOrder.takeIf { it >= 0L },
                     completedDate = beforeSnap.completedDate,
                     permanent = beforeSnap.permanent,
                     tempDurationHours = if (beforeSnap.durationHours > 0L) beforeSnap.durationHours else 24L,
@@ -133,13 +134,14 @@ object GlobalUndoExecutor {
                     restoredBeforeSchedules.add(beforeSnap)
                 }
             } else {
-                val res = repository.addScheduleItem(beforeSnap.toDraft(), nextSortOrder++)
+                val targetOrder = if (beforeSnap.sortOrder >= 0L) beforeSnap.sortOrder else nextSortOrder++
+                val res = repository.addScheduleItem(beforeSnap.toDraft(), targetOrder)
                 res.onSuccess { newId ->
                     mutationCount++
                     if (beforeSnap.id.isNotBlank()) {
                         recreatedOldToNewScheduleIds[beforeSnap.id] = newId
                     }
-                    restoredBeforeSchedules.add(beforeSnap.copy(id = newId))
+                    restoredBeforeSchedules.add(beforeSnap.copy(id = newId, sortOrder = targetOrder))
                 }
             }
         }

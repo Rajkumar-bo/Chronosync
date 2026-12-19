@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AppPreferences
 import com.example.data.SectionKey
+import com.example.ui.theme.ActiveCardThemePreset
 import com.example.ui.theme.AppTypographyTheme
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
@@ -147,6 +148,8 @@ fun SettingsScreen(
     onHomeWidgetNotice: (String) -> Unit = {},
     currentTypographyTheme: AppTypographyTheme = AppTypographyTheme.CHRONO_TECH,
     onSelectTypographyTheme: (AppTypographyTheme) -> Unit = {},
+    currentActiveCardTheme: ActiveCardThemePreset = ActiveCardThemePreset.DEFAULT_VOLUMETRIC,
+    onSelectActiveCardTheme: (ActiveCardThemePreset) -> Unit = {},
     onOpenAiThemeDialog: () -> Unit = {},
     undoCount: Int = 0,
     onOpenGlobalUndo: () -> Unit = {}
@@ -874,6 +877,16 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        // Preset 3D Glassmorphism & Metallic Active Schedule Card Themes
+        item {
+            ActiveCardThemeSettingsCard(
+                selectedPreset = currentActiveCardTheme,
+                accentColor = settingsAccent,
+                darkTheme = darkTheme,
+                onSelectPreset = onSelectActiveCardTheme
+            )
         }
 
         // Alert & Hardware Volume Button Controls

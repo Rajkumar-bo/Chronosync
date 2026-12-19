@@ -90,6 +90,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -110,8 +111,10 @@ import com.example.data.formatDurationSeconds
 import com.example.data.formatTime12h
 import com.example.data.todayDateKey
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalActiveCardTheme
 import com.example.ui.theme.LocalSectionColors
 import com.example.ui.theme.NamedColorPalette
+import com.example.ui.theme.activeScheduleCardMaterial
 import com.example.viewmodel.PomodoroPreset
 import com.example.viewmodel.PomodoroSessionState
 import com.example.viewmodel.ScheduledMultiTimerPlanner
@@ -2532,27 +2535,43 @@ private fun TimersTabContent(
                         val isTimerDimmedInactive = !autoStartTagId.isNullOrBlank() &&
                             !resolvedTimerTag.isNullOrBlank() &&
                             !ScheduledMultiTimerPlanner.matchesTag(resolvedTimerTag, autoStartTagId, customTags)
-                        val cardAccent = if (isTimerDimmedInactive) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            accentColor
+                        val activeCardTheme = LocalActiveCardTheme.current
+                        val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                        val useCustomCardTheme = !isTimerDimmedInactive && isRunningNow && activeCardTheme.isCustomMaterial
+                        val cardTextColor = if (useCustomCardTheme) activeCardTheme.readableTextColor(isDarkSurface) else MaterialTheme.colorScheme.onSurface
+                        val cardMutedColor = if (useCustomCardTheme) activeCardTheme.mutedTextColor(isDarkSurface) else MaterialTheme.colorScheme.onSurfaceVariant
+                        val cardAccent = when {
+                            isTimerDimmedInactive -> MaterialTheme.colorScheme.onSurfaceVariant
+                            useCustomCardTheme -> activeCardTheme.primaryAccent(isDarkSurface)
+                            else -> accentColor
                         }
+                        val cardHighlightText = if (useCustomCardTheme) cardTextColor else cardAccent
                         Card(
                             shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (useCustomCardTheme) Color.Transparent else MaterialTheme.colorScheme.surface,
+                                contentColor = cardTextColor
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem()
                                 .alpha(if (isTimerDimmedInactive) 0.46f else 1f)
                                 .threeDDepthCard(
-                                    accentColor = if (isRunningNow) Color(0xFF10B981) else cardAccent,
+                                    accentColor = if (useCustomCardTheme) cardAccent else if (isRunningNow) Color(0xFF10B981) else cardAccent,
                                     cornerRadius = 18.dp,
-                                    elevation = if (isRunningNow) 13.dp else 9.dp,
+                                    elevation = if (isRunningNow) 14.dp else 9.dp,
                                     floating = isRunningNow,
-                                    specularSweep = isRunningNow
+                                    specularSweep = isRunningNow && !useCustomCardTheme
+                                )
+                                .activeScheduleCardMaterial(
+                                    preset = activeCardTheme,
+                                    isActive = useCustomCardTheme,
+                                    darkTheme = isDarkSurface,
+                                    cornerRadius = 18.dp,
+                                    animateSheen = true
                                 )
                                 .then(
-                                    if (isRunningNow) {
+                                    if (isRunningNow && !useCustomCardTheme) {
                                         Modifier.border(
                                             width = 1.5.dp,
                                             color = Color(0xFF10B981),
@@ -2588,6 +2607,7 @@ private fun TimersTabContent(
                                         Text(
                                             text = timer.label,
                                             style = MaterialTheme.typography.titleSmall,
+                                            color = cardTextColor,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
@@ -2606,17 +2626,18 @@ private fun TimersTabContent(
                                         if (linkedSchedule != null) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = if (isTimerDimmedInactive) {
-                                                    MaterialTheme.colorScheme.surfaceVariant
-                                                } else {
-                                                    accentColor.copy(alpha = 0.14f)
+                                                color = when {
+                                                    isTimerDimmedInactive -> MaterialTheme.colorScheme.surfaceVariant
+                                                    useCustomCardTheme && cardTextColor.luminance() > 0.5f -> Color.White.copy(alpha = 0.16f)
+                                                    useCustomCardTheme -> Color.Black.copy(alpha = 0.08f)
+                                                    else -> accentColor.copy(alpha = 0.14f)
                                                 }
                                             ) {
                                                 Text(
                                                     text = formatTime12h(linkedSchedule.timeMinutes),
                                                     fontFamily = JetBrainsMonoFontFamily,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = cardAccent,
+                                                    color = cardHighlightText,
                                                     fontWeight = FontWeight.Bold,
                                                     maxLines = 1,
                                                     softWrap = false,
@@ -2628,7 +2649,7 @@ private fun TimersTabContent(
                                             text = formatDurationCompact(timer.durationSeconds),
                                             fontFamily = JetBrainsMonoFontFamily,
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = cardAccent,
+                                            color = cardHighlightText,
                                             maxLines = 1,
                                             softWrap = false
                                         )
@@ -2636,7 +2657,7 @@ private fun TimersTabContent(
                                             Text(
                                                 text = "• ${timer.groupName}",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                color = cardMutedColor,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -2662,9 +2683,10 @@ private fun TimersTabContent(
                                             fontFamily = if (isCountingDown) JetBrainsMonoFontFamily else null,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = when {
+                                                useCustomCardTheme -> cardHighlightText
                                                 isRunningNow -> Color(0xFF10B981)
                                                 isCountingDown -> accentColor
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                else -> cardMutedColor
                                             }
                                         )
                                     }
@@ -2676,12 +2698,18 @@ private fun TimersTabContent(
                                     },
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(cardAccent.copy(alpha = 0.16f))
+                                        .background(
+                                            if (useCustomCardTheme && cardTextColor.luminance() > 0.5f) {
+                                                Color.White.copy(alpha = 0.20f)
+                                            } else {
+                                                cardAccent.copy(alpha = 0.16f)
+                                            }
+                                        )
                                 ) {
                                     Icon(
                                         Icons.Filled.PlayArrow,
                                         contentDescription = "Start timer now",
-                                        tint = cardAccent
+                                        tint = cardHighlightText
                                     )
                                 }
                                 IconButton(

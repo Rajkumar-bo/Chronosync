@@ -126,6 +126,7 @@ import com.example.firebase.GoogleSignInClient
 import com.example.firebase.onGoogleSignInClicked
 import com.example.firebase.safeFirebaseAuth
 import com.example.firebase.signOutFromGoogle
+import com.example.ui.theme.ActiveCardThemePreset
 import com.example.ui.theme.ChronoSyncTheme
 import com.example.ui.theme.NamedColorPalette
 import com.example.ui.theme.SectionColorScheme
@@ -518,6 +519,9 @@ private fun AuthenticatedChronoWorkspace(
     }
     var threeDAnimationsEnabled by remember {
         mutableStateOf(UiMotionPreferences.loadThreeDEnabled(context))
+    }
+    var activeCardTheme by remember {
+        mutableStateOf(ThemePreferenceCache.loadActiveCardTheme(context))
     }
     var healthMaxStudyMinutes by remember {
         mutableIntStateOf(HealthLimitPreferences.loadMaxStudyMinutes(context))
@@ -969,18 +973,36 @@ private fun AuthenticatedChronoWorkspace(
         darkTheme = activeDarkTheme,
         sectionColors = sectionColorScheme,
         activeAccent = currentAccent,
-        typographyTheme = typographyTheme
+        typographyTheme = typographyTheme,
+        activeCardTheme = activeCardTheme
     ) {
         CompositionLocalProvider(LocalThreeDEnabled provides threeDAnimationsEnabled) {
+            val particleController = rememberParticleInteractionController()
+            val particleSecondaryColor = if (activeCardTheme.isCustomMaterial) {
+                activeCardTheme.secondaryColor
+            } else {
+                sectionColorScheme.timers
+            }
+            val particleHighlightColor = if (activeCardTheme.isCustomMaterial) {
+                activeCardTheme.highlightColor
+            } else {
+                if (activeDarkTheme) Color(0xFFE0F2FE) else Color.White
+            }
+
             BoxWithConstraints(
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .observeNonConsumingParticleTouch(particleController)
             ) {
                 val useNavigationRail = maxWidth >= 600.dp
 
-                // Volumetric 3D Animated Background Stage
+                // Volumetric 3D Animated Background Stage + Interactive Floating Particle Field
                 ThreeDAmbientStage(
                     accentColor = currentAccent,
                     darkTheme = activeDarkTheme,
+                    particleController = particleController,
+                    secondaryAccentColor = particleSecondaryColor,
+                    highlightColor = particleHighlightColor,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -1572,6 +1594,14 @@ private fun AuthenticatedChronoWorkspace(
                                 onInstallGitHubUpdateNow = { installLatestGitHubUpdate() },
                                 currentTypographyTheme = typographyTheme,
                                 onSelectTypographyTheme = viewModel::setTypographyTheme,
+                                currentActiveCardTheme = activeCardTheme,
+                                onSelectActiveCardTheme = { preset ->
+                                    activeCardTheme = preset
+                                    ThemePreferenceCache.saveActiveCardTheme(context, preset)
+                                    viewModel.showNotice(
+                                        "Active card theme set to ${preset.displayName} (${preset.family.label})"
+                                    )
+                                },
                                 onOpenAiThemeDialog = { showAiThemeDialog = true },
                                 undoCount = globalUndoStack.size,
                                 onOpenGlobalUndo = { showGlobalUndoSheet = true }
