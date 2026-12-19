@@ -3765,7 +3765,9 @@ class ChronoViewModel(
                     return@launch
                 }
 
-                val report = executeAiActions(parsed.actions)
+                val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    executeAiActions(parsed.actions)
+                }
                 report.undoEntry?.let { recordGlobalUndo(it) }
                 if (report.scheduleChangeBefore.isNotEmpty() || report.scheduleChangeAfter.isNotEmpty()) {
                     val histType = when {
@@ -3782,32 +3784,6 @@ class ChronoViewModel(
                     )
                 }
                 val summary = report.appliedNotes.joinToString(" • ")
-
-                // Best-effort chat history logging — never fail the user's applied changes if logging fails
-                runCatching {
-                    var sessionId = _activeSessionId.value
-                    var currentCount = activeMessagesState.value.size.toLong()
-                    if (sessionId.isNullOrBlank()) {
-                        val createRes = repository.createAiSession(
-                            title = "External AI Customizer",
-                            firstPreview = parsed.reply.take(80)
-                        )
-                        sessionId = createRes.getOrNull()
-                        if (!sessionId.isNullOrBlank()) {
-                            _activeSessionId.value = sessionId
-                            currentCount = 0L
-                        }
-                    }
-                    if (!sessionId.isNullOrBlank()) {
-                        repository.appendAiMessage(
-                            sessionId = sessionId,
-                            role = "model",
-                            text = parsed.reply,
-                            appliedActions = summary,
-                            newMessageCount = currentCount + 1L
-                        )
-                    }
-                }
 
                 if (report.focusTagId != null) {
                     _pendingFocusTagId.value = report.focusTagId
@@ -3828,6 +3804,34 @@ class ChronoViewModel(
                 }
                 postNotice(message)
                 onDone(true, message)
+
+                // Best-effort chat history logging in background so the sheet closes instantaneously
+                viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        var sessionId = _activeSessionId.value
+                        var currentCount = activeMessagesState.value.size.toLong()
+                        if (sessionId.isNullOrBlank()) {
+                            val createRes = repository.createAiSession(
+                                title = "External AI Customizer",
+                                firstPreview = parsed.reply.take(80)
+                            )
+                            sessionId = createRes.getOrNull()
+                            if (!sessionId.isNullOrBlank()) {
+                                _activeSessionId.value = sessionId
+                                currentCount = 0L
+                            }
+                        }
+                        if (!sessionId.isNullOrBlank()) {
+                            repository.appendAiMessage(
+                                sessionId = sessionId,
+                                role = "model",
+                                text = parsed.reply,
+                                appliedActions = summary,
+                                newMessageCount = currentCount + 1L
+                            )
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

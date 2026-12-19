@@ -18,6 +18,9 @@ import com.example.ui.theme.NamedColorPalette
 import java.util.Locale
 
 import com.example.data.normalizeRepeatDays
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 private const val EXEC_TAG = "AiActionExecutor"
 
@@ -52,7 +55,7 @@ object AiActionExecutor {
         preferences: AppPreferences,
         onScheduleAlarm: (AlarmItem) -> Unit,
         onCancelAlarm: (String) -> Unit
-    ): AiExecutionReport {
+    ): AiExecutionReport = repository.withBatchedWrites {
         val summary = mutableListOf<String>()
         val failures = mutableListOf<String>()
         val initialScheduleMap = initialSchedules.associateBy { it.id }
@@ -66,6 +69,8 @@ object AiActionExecutor {
         val timers = initialTimers.toMutableList()
         var currentPrefs = preferences
         val modifiedPrefKeys = mutableSetOf<String>()
+        val pendingPrefUpdates = mutableMapOf<String, Any>()
+        val pendingPrefSummary = mutableListOf<String>()
         var nextOrder = (schedules.maxOfOrNull { it.sortOrder } ?: -1L) + 1L
 
         val tagAliasToRealId = mutableMapOf<String, String>()
@@ -86,7 +91,20 @@ object AiActionExecutor {
             actions.filter { it.type == "CREATE_TAG" } + actions.filter { it.type != "CREATE_TAG" }
         }
 
-        for (action in orderedActions) {
+        // Fast-path: execute independent ADD_SCHEDULE batches concurrently after pre-resolving tags
+        val hasScheduleMutationHazard = orderedActions.any {
+            it.type == "UPDATE_SCHEDULE" || it.type == "DELETE_SCHEDULE" || it.type == "DELETE_ALL_SCHEDULES_IN_TAG" || it.type == "DELETE_TAG"
+        }
+        val addScheduleActions = orderedActions.filter { it.type == "ADD_SCHEDULE" }
+        val useParallelAddSchedules = !hasScheduleMutationHazard && addScheduleActions.size >= 2
+
+        val actionsToLoop = if (useParallelAddSchedules) {
+            orderedActions.filter { it.type != "ADD_SCHEDULE" }
+        } else {
+            orderedActions
+        }
+
+        for (action in actionsToLoop) {
             when (action.type) {
                 "CREATE_TAG" -> {
                     val tagName = action.title.ifBlank { action.tagId }.trim().take(50)
@@ -352,29 +370,27 @@ object AiActionExecutor {
                             SectionKey.TAGS -> "tagsColorName"
                             SectionKey.SETTINGS -> "settingsColorName"
                         }
-                        if (repository.updatePreferencesFields(mapOf(field to resolved.canonicalName)).isSuccess) {
-                            modifiedPrefKeys.add(field)
-                            currentPrefs = when (sec) {
-                                SectionKey.COLLEGE -> currentPrefs.copy(collegeColorName = resolved.canonicalName)
-                                SectionKey.VACATION -> currentPrefs.copy(vacationColorName = resolved.canonicalName)
-                                SectionKey.ADD_ITEM -> currentPrefs.copy(addItemColorName = resolved.canonicalName)
-                                SectionKey.ALARMS -> currentPrefs.copy(alarmsColorName = resolved.canonicalName)
-                                SectionKey.TIMERS -> currentPrefs.copy(timersColorName = resolved.canonicalName)
-                                SectionKey.AI -> currentPrefs.copy(aiColorName = resolved.canonicalName)
-                                SectionKey.TAGS -> currentPrefs.copy(tagsColorName = resolved.canonicalName)
-                                SectionKey.SETTINGS -> currentPrefs.copy(settingsColorName = resolved.canonicalName)
-                            }
-                            summary.add("${sec.label} color -> ${resolved.canonicalName}")
+                        pendingPrefUpdates[field] = resolved.canonicalName
+                        pendingPrefSummary.add("${sec.label} color -> ${resolved.canonicalName}")
+                        currentPrefs = when (sec) {
+                            SectionKey.COLLEGE -> currentPrefs.copy(collegeColorName = resolved.canonicalName)
+                            SectionKey.VACATION -> currentPrefs.copy(vacationColorName = resolved.canonicalName)
+                            SectionKey.ADD_ITEM -> currentPrefs.copy(addItemColorName = resolved.canonicalName)
+                            SectionKey.ALARMS -> currentPrefs.copy(alarmsColorName = resolved.canonicalName)
+                            SectionKey.TIMERS -> currentPrefs.copy(timersColorName = resolved.canonicalName)
+                            SectionKey.AI -> currentPrefs.copy(aiColorName = resolved.canonicalName)
+                            SectionKey.TAGS -> currentPrefs.copy(tagsColorName = resolved.canonicalName)
+                            SectionKey.SETTINGS -> currentPrefs.copy(settingsColorName = resolved.canonicalName)
                         }
                     }
                 }
 
                 "SET_THEME" -> {
                     val dark = action.darkTheme
-                    if (dark != null && repository.updatePreferencesFields(mapOf("darkTheme" to dark)).isSuccess) {
-                        modifiedPrefKeys.add("darkTheme")
+                    if (dark != null) {
+                        pendingPrefUpdates["darkTheme"] = dark
+                        pendingPrefSummary.add(if (dark) "Switched to Dark Mode" else "Switched to Light Mode")
                         currentPrefs = currentPrefs.copy(darkTheme = dark)
-                        summary.add(if (dark) "Switched to Dark Mode" else "Switched to Light Mode")
                     }
                 }
 
@@ -504,8 +520,9 @@ object AiActionExecutor {
                     action.autoTimerEnabled?.let { updates["autoTimerEnabled"] = it }
                     action.earlyAlertEnabled?.let { updates["earlyAlertEnabled"] = it }
                     action.darkTheme?.let { updates["darkTheme"] = it }
-                    if (updates.isNotEmpty() && repository.updatePreferencesFields(updates).isSuccess) {
-                        modifiedPrefKeys.addAll(updates.keys)
+                    if (updates.isNotEmpty()) {
+                        pendingPrefUpdates.putAll(updates)
+                        pendingPrefSummary.add("Updated app automation settings")
                         currentPrefs = currentPrefs.copy(
                             autoAlarmEnabled = action.autoAlarmEnabled ?: currentPrefs.autoAlarmEnabled,
                             autoAlarmLeadMinutes = if (action.autoAlarmLeadMinutes in 0L..120L) action.autoAlarmLeadMinutes else currentPrefs.autoAlarmLeadMinutes,
@@ -513,7 +530,6 @@ object AiActionExecutor {
                             earlyAlertEnabled = action.earlyAlertEnabled ?: currentPrefs.earlyAlertEnabled,
                             darkTheme = action.darkTheme ?: currentPrefs.darkTheme
                         )
-                        summary.add("Updated app automation settings")
                     }
                 }
 
@@ -567,6 +583,99 @@ object AiActionExecutor {
                     } else {
                         summary.add("Schedule timers already up to date")
                     }
+                }
+            }
+        }
+
+        // Flush all coalesced preference updates in a single repository write
+        if (pendingPrefUpdates.isNotEmpty()) {
+            if (repository.updatePreferencesFields(pendingPrefUpdates).isSuccess) {
+                modifiedPrefKeys.addAll(pendingPrefUpdates.keys)
+                summary.addAll(pendingPrefSummary)
+            } else {
+                failures.add("Could not update app preferences")
+                currentPrefs = preferences
+            }
+        }
+
+        // Execute parallel ADD_SCHEDULE batch after tags are resolved/created
+        if (useParallelAddSchedules) {
+            data class PreparedAdd(
+                val action: AiActionInstruction,
+                val draft: ScheduleDraft,
+                val sortOrder: Long
+            )
+            val prepared = mutableListOf<PreparedAdd>()
+            for (action in addScheduleActions) {
+                val title = action.title.trim()
+                if (title.isEmpty()) {
+                    failures.add("Skipped a schedule item with an empty title")
+                    continue
+                }
+                val resolvedTagId = resolveOrCreateTagId(
+                    raw = action.tagId,
+                    tags = tags,
+                    tagAliasToRealId = tagAliasToRealId,
+                    defaultCustomTagId = lastCreatedCustomTagId,
+                    repository = repository,
+                    summary = summary,
+                    failures = failures
+                )
+                val timeMin = if (action.timeMinutes in 0L..1439L) action.timeMinutes else 540L
+                val durMin = if (action.durationMinutes in 1L..1440L) action.durationMinutes else 45L
+                val isPerm = action.permanent ?: true
+                val tempHours = if (action.durationHours in 1L..87600L) action.durationHours else 24L
+                val repeatDaysClean = normalizeRepeatDays(action.repeatDays.orEmpty())
+                val draft = ScheduleDraft(
+                    title = title,
+                    notes = action.notes,
+                    tagId = resolvedTagId,
+                    timeMinutes = timeMin,
+                    durationMinutes = durMin,
+                    enabled = action.enabled ?: true,
+                    autoAlarm = true,
+                    autoTimer = false,
+                    permanent = isPerm,
+                    tempDurationHours = tempHours,
+                    repeatDays = repeatDaysClean
+                )
+                prepared.add(PreparedAdd(action = action, draft = draft, sortOrder = nextOrder++))
+            }
+
+            val results = coroutineScope {
+                prepared.map { item ->
+                    async {
+                        item to repository.addScheduleItem(item.draft, item.sortOrder)
+                    }
+                }.awaitAll()
+            }
+
+            for ((item, res) in results) {
+                val draft = item.draft
+                res.onSuccess { newId ->
+                    schedules.add(
+                        ScheduleItem(
+                            id = newId,
+                            title = draft.title,
+                            notes = draft.notes,
+                            tagId = draft.tagId,
+                            timeMinutes = draft.timeMinutes,
+                            durationMinutes = draft.durationMinutes,
+                            enabled = draft.enabled,
+                            sortOrder = item.sortOrder,
+                            permanent = draft.permanent,
+                            durationHours = if (draft.permanent) 0L else draft.tempDurationHours,
+                            repeatDays = draft.repeatDays
+                        )
+                    )
+                    scheduleFocusTagId = draft.tagId
+                    val tempNote = if (draft.permanent) "" else " (${draft.tempDurationHours}h temp)"
+                    val dayNote = if (draft.repeatDays.isNotEmpty()) ", ${com.example.data.formatRepeatDaysLabel(draft.repeatDays)}" else ""
+                    val tagLabel = BuiltInTags.displayName(draft.tagId, tags)
+                    summary.add("Added ${draft.title} ($tagLabel, ${formatTime12h(draft.timeMinutes)}$dayNote)$tempNote")
+                }.onFailure { err ->
+                    runCatching { Log.w(EXEC_TAG, "ADD_SCHEDULE failed for ${draft.title}", err) }
+                    failures.add("Schedule \"${draft.title}\": ${err.localizedMessage ?: "save failed"}")
                 }
             }
         }
@@ -690,7 +799,7 @@ object AiActionExecutor {
             )
         } else null
 
-        return AiExecutionReport(
+        AiExecutionReport(
             appliedNotes = summary,
             failedNotes = failures,
             focusTagId = finalFocusId,

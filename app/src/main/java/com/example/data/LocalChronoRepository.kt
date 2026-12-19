@@ -45,6 +45,9 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
     private val appContext = context.applicationContext
     private val storeFile = File(appContext.filesDir, LOCAL_STORE_FILE)
     private val writeMutex = Mutex()
+    private val batchDepth = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile
+    private var dirtyDuringBatch = false
 
     private val schedulesFlow = MutableStateFlow<List<ScheduleItem>>(emptyList())
     private val customTagsFlow = MutableStateFlow<List<CustomTag>>(emptyList())
@@ -759,7 +762,31 @@ class LocalChronoRepository(context: Context) : ChronoDataSource {
         }
     }
 
+    override suspend fun <T> withBatchedWrites(block: suspend () -> T): T {
+        batchDepth.incrementAndGet()
+        return try {
+            block()
+        } finally {
+            if (batchDepth.decrementAndGet() == 0 && dirtyDuringBatch) {
+                writeMutex.withLock {
+                    if (dirtyDuringBatch) {
+                        dirtyDuringBatch = false
+                        flushSnapshotToDisk()
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun persistToDisk() {
+        if (batchDepth.get() > 0) {
+            dirtyDuringBatch = true
+            return
+        }
+        flushSnapshotToDisk()
+    }
+
+    private suspend fun flushSnapshotToDisk() {
         val snapshotJson = buildJsonSnapshot()
         withContext(Dispatchers.IO) {
             try {

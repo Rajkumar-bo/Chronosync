@@ -16,11 +16,6 @@ package com.example.data
  */
 object AiJsonSanitizer {
 
-    private val fencedBlockRegex = Regex(
-        pattern = """```[a-zA-Z0-9_-]*[ \t]*\r?\n?([\s\S]*?)```""",
-        options = setOf(RegexOption.MULTILINE)
-    )
-
     private val unclosedFenceHeaderRegex = Regex(
         pattern = """```[a-zA-Z0-9_-]*[ \t]*\r?\n?"""
     )
@@ -29,6 +24,69 @@ object AiJsonSanitizer {
         pattern = """^(?:jsonc?|javascript|js|text|txt)?\s*(?:copy\s*code)?\s*(?=[{\[])""",
         options = setOf(RegexOption.IGNORE_CASE)
     )
+
+    /**
+     * Fast linear-time extraction of markdown fenced code blocks (no regex backtracking on huge replies).
+     */
+    fun extractFencedBlocksFast(normalized: String): List<String> {
+        val result = mutableListOf<String>()
+        var searchFrom = 0
+        while (searchFrom < normalized.length) {
+            val openIdx = normalized.indexOf("```", startIndex = searchFrom)
+            if (openIdx < 0) break
+            val headerEnd = normalized.indexOf('\n', startIndex = openIdx + 3)
+            val contentStart = if (headerEnd >= 0) {
+                headerEnd + 1
+            } else {
+                // Single-line fence like ```{"a":1}```
+                var pos = openIdx + 3
+                while (pos < normalized.length && (normalized[pos].isLetterOrDigit() || normalized[pos] == '_' || normalized[pos] == '-')) {
+                    pos++
+                }
+                while (pos < normalized.length && (normalized[pos] == ' ' || normalized[pos] == '\t')) {
+                    pos++
+                }
+                pos
+            }
+            val closeIdx = normalized.indexOf("```", startIndex = contentStart)
+            if (closeIdx < 0) {
+                val remainder = normalized.substring(contentStart).trim()
+                if (remainder.isNotEmpty()) result.add(remainder)
+                break
+            }
+            val block = normalized.substring(contentStart, closeIdx).trim()
+            if (block.isNotEmpty()) result.add(block)
+            searchFrom = closeIdx + 3
+        }
+        return result
+    }
+
+    /**
+     * Fast O(N) check whether a JSON string starts with '{' or '[' and has balanced delimiters outside strings.
+     */
+    fun isBalancedJson(text: String): Boolean {
+        if (text.isEmpty() || (text[0] != '{' && text[0] != '[')) return false
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (ch in text) {
+            if (inString) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') inString = false
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{', '[' -> depth++
+                    '}', ']' -> {
+                        depth--
+                        if (depth < 0) return false
+                    }
+                }
+            }
+        }
+        return !inString && depth == 0
+    }
 
     fun normalizeClipboardText(input: String): String {
         return input
@@ -131,55 +189,64 @@ object AiJsonSanitizer {
     }
 
     /**
-     * Produces ordered JSON candidate strings extracted from arbitrary AI text:
-     * 1. Entire sanitized input
-     * 2. Fenced markdown code blocks (```json ... ```, ```jsonc ... ```, etc.)
-     * 3. Unclosed fenced block remainder (```json\n{...)
-     * 4. Balanced top-level {...} and [...] blocks (plus a combined array if multiple {...} exist)
-     * 5. Outermost { ... } and [ ... ] slices
-     * 6. Truncation-repaired versions of the first '{' or '[' onward
+     * Produces ordered JSON candidate strings extracted from arbitrary AI text without
+     * redundant sanitization passes or backtracking regex overhead.
      */
     fun extractCandidates(raw: String): List<String> {
         val normalized = normalizeClipboardText(raw)
         if (normalized.isEmpty()) return emptyList()
 
         val seen = LinkedHashSet<String>()
-        fun addCandidate(rawPiece: String) {
+        val sanitizedCache = HashMap<String, String>(8)
+
+        fun sanitizeCached(piece: String): String =
+            sanitizedCache.getOrPut(piece) { sanitizeJsonPayload(piece) }
+
+        fun addCandidate(rawPiece: String): String? {
             val trimmed = rawPiece.trim()
-            if (trimmed.isEmpty()) return
-            val sanitized = sanitizeJsonPayload(trimmed)
-            if (sanitized.startsWith("{") || sanitized.startsWith("[")) {
+            if (trimmed.isEmpty()) return null
+            val sanitized = sanitizeCached(trimmed)
+            return if (sanitized.startsWith("{") || sanitized.startsWith("[")) {
                 seen.add(sanitized)
-            }
+                sanitized
+            } else null
         }
 
         // 1. Direct full text
-        addCandidate(normalized)
+        val fullSanitized = addCandidate(normalized)
 
-        // 2. Closed markdown fenced blocks
-        fencedBlockRegex.findAll(normalized).forEach { match ->
-            val block = match.groupValues[1].trim()
-            addCandidate(block)
+        // 2. Fenced markdown blocks (linear scan, handles unclosed fences too)
+        val fencedBlocks = extractFencedBlocksFast(normalized)
+        for (block in fencedBlocks) {
+            val blockSanitized = addCandidate(block)
+            if (blockSanitized == null || !isBalancedJson(blockSanitized)) {
+                repairTruncatedJson(block)?.let { seen.add(it) }
+            }
             extractBalancedBlocks(block).forEach { addCandidate(it) }
-            repairTruncatedJson(block)?.let { seen.add(it) }
         }
 
-        // 3. Unclosed markdown fence (AI forgot closing ``` or user didn't copy it)
-        val firstFence = unclosedFenceHeaderRegex.find(normalized)
-        if (firstFence != null) {
-            val afterFence = normalized.substring(firstFence.range.last + 1).trim()
-            addCandidate(afterFence)
-            repairTruncatedJson(afterFence)?.let { seen.add(it) }
+        // 3. Unclosed fence header fallback only if no fenced block was found
+        if (fencedBlocks.isEmpty()) {
+            val firstFence = unclosedFenceHeaderRegex.find(normalized)
+            if (firstFence != null) {
+                val afterFence = normalized.substring(firstFence.range.last + 1).trim()
+                val san = addCandidate(afterFence)
+                if (san == null || !isBalancedJson(san)) {
+                    repairTruncatedJson(afterFence)?.let { seen.add(it) }
+                }
+            }
         }
 
-        // 4. Balanced JSON objects/arrays scanned across the full text
+        // 4. Balanced JSON objects/arrays scanned across full text
         val balanced = extractBalancedBlocks(normalized)
-        balanced.forEach { addCandidate(it) }
+        val topLevelObjects = mutableListOf<String>()
+        for (seg in balanced) {
+            val san = addCandidate(seg)
+            if (san != null && san.startsWith("{") && san.endsWith("}")) {
+                topLevelObjects.add(san)
+            }
+        }
 
-        // If user pasted multiple consecutive top-level JSON objects (e.g. one per action),
-        // also offer a synthetic JSON array containing all of them.
-        val topLevelObjects = balanced.map { sanitizeJsonPayload(it) }
-            .filter { it.startsWith("{") && it.endsWith("}") }
         if (topLevelObjects.size >= 2) {
             seen.add("[${topLevelObjects.joinToString(",")}]")
         }
@@ -187,21 +254,23 @@ object AiJsonSanitizer {
         // 5. Outermost braces/brackets fallback
         val firstBrace = normalized.indexOf('{')
         val lastBrace = normalized.lastIndexOf('}')
-        if (firstBrace >= 0 && lastBrace > firstBrace) {
+        if (firstBrace >= 0 && lastBrace > firstBrace && (firstBrace > 0 || lastBrace < normalized.lastIndex)) {
             addCandidate(normalized.substring(firstBrace, lastBrace + 1))
         }
         val firstBracket = normalized.indexOf('[')
         val lastBracket = normalized.lastIndexOf(']')
-        if (firstBracket >= 0 && lastBracket > firstBracket) {
+        if (firstBracket >= 0 && lastBracket > firstBracket && (firstBracket > 0 || lastBracket < normalized.lastIndex)) {
             addCandidate(normalized.substring(firstBracket, lastBracket + 1))
         }
 
-        // 6. Truncated JSON repair from first '{' or '['
-        if (firstBrace >= 0) {
-            repairTruncatedJson(normalized.substring(firstBrace))?.let { seen.add(it) }
-        }
-        if (firstBracket >= 0) {
-            repairTruncatedJson(normalized.substring(firstBracket))?.let { seen.add(it) }
+        // 6. Truncated JSON repair only when not already balanced
+        if (fullSanitized == null || !isBalancedJson(fullSanitized)) {
+            if (firstBrace >= 0) {
+                repairTruncatedJson(normalized.substring(firstBrace))?.let { seen.add(it) }
+            }
+            if (firstBracket >= 0) {
+                repairTruncatedJson(normalized.substring(firstBracket))?.let { seen.add(it) }
+            }
         }
 
         return seen.toList()

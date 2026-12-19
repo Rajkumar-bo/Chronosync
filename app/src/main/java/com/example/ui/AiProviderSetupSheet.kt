@@ -95,8 +95,24 @@ fun AiProviderSetupSheet(
     // External AI Copy/Paste Bridge state
     var bridgeRequest by remember { mutableStateOf("") }
     var bridgeReplyJson by remember { mutableStateOf("") }
+    var showRawLargeJsonEditor by remember { mutableStateOf(false) }
     var bridgeStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var isApplyingBridge by remember { mutableStateOf(false) }
+
+    fun triggerApplyJson(rawText: String) {
+        if (rawText.trim().isEmpty() || isApplyingBridge) return
+        isApplyingBridge = true
+        bridgeStatus = null
+        onApplyExternalJson(rawText) { ok, msg ->
+            isApplyingBridge = false
+            bridgeStatus = ok to msg
+            if (ok) {
+                bridgeReplyJson = ""
+                showRawLargeJsonEditor = false
+                onDismiss()
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -517,24 +533,53 @@ fun AiProviderSetupSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                val clipText = clipboard.getText()?.text.orEmpty()
+                                if (clipText.isNotBlank()) {
+                                    bridgeReplyJson = clipText
+                                    showRawLargeJsonEditor = false
+                                    triggerApplyJson(clipText)
+                                } else {
+                                    onShowNotice("Clipboard is empty")
+                                }
+                            },
+                            enabled = !isApplyingBridge,
+                            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .heightIn(min = 48.dp)
+                                .testTag("paste_and_apply_external_ai_json_button")
+                        ) {
+                            Icon(Icons.Filled.ContentPaste, contentDescription = null, tint = onAccent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isApplyingBridge) "Applying..." else "Paste & Apply",
+                                color = onAccent,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                         FilledTonalButton(
                             onClick = {
                                 haptics.tick()
                                 val clipText = clipboard.getText()?.text.orEmpty()
                                 if (clipText.isNotBlank()) {
                                     bridgeReplyJson = clipText
+                                    showRawLargeJsonEditor = false
                                     bridgeStatus = null
                                 } else {
                                     onShowNotice("Clipboard is empty")
                                 }
                             },
+                            enabled = !isApplyingBridge,
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.95f)
                                 .heightIn(min = 48.dp)
                                 .testTag("paste_external_ai_json_button")
                         ) {
-                            Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
                             Text("Paste", maxLines = 1, softWrap = false)
                         }
                         if (bridgeReplyJson.isNotEmpty()) {
@@ -542,6 +587,7 @@ fun AiProviderSetupSheet(
                                 onClick = {
                                     haptics.tick()
                                     bridgeReplyJson = ""
+                                    showRawLargeJsonEditor = false
                                     bridgeStatus = null
                                 },
                                 modifier = Modifier
@@ -554,20 +600,74 @@ fun AiProviderSetupSheet(
                     }
                 }
 
-                OutlinedTextField(
-                    value = bridgeReplyJson,
-                    onValueChange = {
-                        bridgeReplyJson = it
-                        bridgeStatus = null
-                    },
-                    placeholder = { Text("{\"reply\": \"...\", \"actions\": [...]}") },
-                    minLines = 4,
-                    maxLines = 8,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("bridge_paste_json_input")
-                )
+                val isLargePayload = bridgeReplyJson.length > 1_200
+                if (isLargePayload && !showRawLargeJsonEditor) {
+                    val lineCount = remember(bridgeReplyJson) { bridgeReplyJson.count { it == '\n' } + 1 }
+                    val sizeKb = remember(bridgeReplyJson) {
+                        val kb = bridgeReplyJson.length / 1024.0
+                        if (kb >= 1.0) "%.1f KB".format(kb) else "${bridgeReplyJson.length} chars"
+                    }
+                    val snippet = remember(bridgeReplyJson) {
+                        bridgeReplyJson.trim().take(240).let {
+                            if (bridgeReplyJson.trim().length > 240) "$it…" else it
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                            .testTag("bridge_large_json_preview_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Ready to apply ($sizeKb • $lineCount lines)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = accentColor,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                OutlinedButton(
+                                    onClick = { showRawLargeJsonEditor = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("bridge_edit_raw_json_button")
+                                ) {
+                                    Text("Edit Raw", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Text(
+                                text = snippet,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 4
+                            )
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = bridgeReplyJson,
+                        onValueChange = {
+                            bridgeReplyJson = it
+                            bridgeStatus = null
+                        },
+                        placeholder = { Text("{\"reply\": \"...\", \"actions\": [...]}") },
+                        minLines = 4,
+                        maxLines = 8,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("bridge_paste_json_input")
+                    )
+                }
 
                 bridgeStatus?.let { (ok, msg) ->
                     StatusBanner(ok = ok, message = msg)
@@ -576,15 +676,7 @@ fun AiProviderSetupSheet(
                 Button(
                     onClick = {
                         haptics.confirm()
-                        isApplyingBridge = true
-                        onApplyExternalJson(bridgeReplyJson) { ok, msg ->
-                            isApplyingBridge = false
-                            bridgeStatus = ok to msg
-                            if (ok) {
-                                bridgeReplyJson = ""
-                                onDismiss()
-                            }
-                        }
+                        triggerApplyJson(bridgeReplyJson)
                     },
                     enabled = bridgeReplyJson.trim().isNotEmpty() && !isApplyingBridge,
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor),

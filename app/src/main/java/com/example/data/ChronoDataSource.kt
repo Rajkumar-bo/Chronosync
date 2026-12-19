@@ -91,4 +91,10 @@ interface ChronoDataSource {
         newMessageCount: Long
     ): Result<Unit>
     suspend fun deleteAiSession(sessionId: String): Result<Unit>
+
+    /**
+     * Allows implementations (e.g., local disk store) to coalesce multiple mutations into
+     * a single disk flush. Default implementation simply invokes [block].
+     */
+    suspend fun <T> withBatchedWrites(block: suspend () -> T): T = block()
 }

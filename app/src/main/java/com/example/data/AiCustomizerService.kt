@@ -615,7 +615,41 @@ class AiCustomizerService(
     }
 
     private fun extractJsonObjectStrict(raw: String): JSONObject? {
-        val candidates = AiJsonSanitizer.extractCandidates(raw)
+        val normalized = AiJsonSanitizer.normalizeClipboardText(raw)
+        if (normalized.isEmpty()) return null
+
+        // Fast path 1: raw clipboard text is already clean JSON or mildly sanitized JSON
+        if (normalized.startsWith("{") || normalized.startsWith("[")) {
+            tryParseJsonRoot(normalized)?.let { root ->
+                val unwrapped = unwrapRootEnvelope(root)
+                if (runCatching { parseStructuredResponseFromRoot(unwrapped, "External AI").actions.isNotEmpty() }.getOrDefault(false)) {
+                    return unwrapped
+                }
+            }
+            val directSanitized = AiJsonSanitizer.sanitizeJsonPayload(normalized)
+            if (directSanitized != normalized && (directSanitized.startsWith("{") || directSanitized.startsWith("["))) {
+                tryParseJsonRoot(directSanitized)?.let { root ->
+                    val unwrapped = unwrapRootEnvelope(root)
+                    if (runCatching { parseStructuredResponseFromRoot(unwrapped, "External AI").actions.isNotEmpty() }.getOrDefault(false)) {
+                        return unwrapped
+                    }
+                }
+            }
+        }
+
+        // Fast path 2: first valid fenced markdown block (```json ... ```) using linear indexOf
+        if (normalized.contains("```")) {
+            for (block in AiJsonSanitizer.extractFencedBlocksFast(normalized)) {
+                val sanitized = AiJsonSanitizer.sanitizeJsonPayload(block)
+                val parsed = tryParseJsonRoot(sanitized)?.let { unwrapRootEnvelope(it) } ?: continue
+                if (runCatching { parseStructuredResponseFromRoot(parsed, "External AI").actions.isNotEmpty() }.getOrDefault(false)) {
+                    return parsed
+                }
+            }
+        }
+
+        // Recovery path: full candidate extraction for messy/truncated/multi-object pastes
+        val candidates = AiJsonSanitizer.extractCandidates(normalized)
         if (candidates.isEmpty()) return null
 
         val parsedRoots = candidates.mapNotNull { candidate ->
